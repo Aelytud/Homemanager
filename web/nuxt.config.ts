@@ -5,7 +5,7 @@ export default defineNuxtConfig({
     compatibilityVersion: 4
   },
   ssr: false,
-  css: ['~/assets/css/halcyon.css'],
+  css: ['~/assets/css/homemanager.css'],
   typescript: {
     strict: true
   },
@@ -26,7 +26,7 @@ export default defineNuxtConfig({
   },
   app: {
     head: {
-      title: 'Halcyon',
+      title: 'Homemanager',
       meta: [
         { name: 'viewport', content: 'width=device-width, initial-scale=1' },
         {

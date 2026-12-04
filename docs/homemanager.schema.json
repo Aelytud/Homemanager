@@ -1,0 +1,858 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HomemanagerBundleSchema",
+  "type": "object",
+  "properties": {
+    "areas": {
+      "$ref": "#/$defs/AreasFile"
+    },
+    "automations": {
+      "$ref": "#/$defs/AutomationsFile"
+    },
+    "homemanager": {
+      "$ref": "#/$defs/HomemanagerConfig"
+    },
+    "scenes": {
+      "$ref": "#/$defs/ScenesFile"
+    }
+  },
+  "required": [
+    "homemanager",
+    "areas",
+    "automations",
+    "scenes"
+  ],
+  "$defs": {
+    "ActionDef": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string"
+            },
+            "entity_id": {
+              "type": "string"
+            },
+            "params": {
+              "default": null
+            },
+            "type": {
+              "type": "string",
+              "const": "call_service"
+            }
+          },
+          "required": [
+            "type",
+            "entity_id",
+            "action"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "scene_id": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "activate_scene"
+            }
+          },
+          "required": [
+            "type",
+            "scene_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "seconds": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "type": {
+              "type": "string",
+              "const": "delay"
+            }
+          },
+          "required": [
+            "type",
+            "seconds"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "level": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "log"
+            }
+          },
+          "required": [
+            "type",
+            "level",
+            "message"
+          ]
+        }
+      ]
+    },
+    "Area": {
+      "type": "object",
+      "properties": {
+        "floor": {
+          "type": "string"
+        },
+        "icon": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "floor"
+      ]
+    },
+    "AreasFile": {
+      "type": "object",
+      "properties": {
+        "areas": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Area"
+          }
+        }
+      }
+    },
+    "AuthConfig": {
+      "type": "object",
+      "properties": {
+        "admin_groups": {
+          "type": "array",
+          "default": [
+            "homemanager-admins",
+            "admins"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "bootstrap_admin_email": {
+          "type": "string",
+          "default": "admin@homemanager.local"
+        },
+        "bootstrap_admin_password": {
+          "type": "string",
+          "default": "homemanager"
+        },
+        "bootstrap_admin_username": {
+          "type": "string",
+          "default": "admin"
+        },
+        "cookie_secure": {
+          "type": "boolean",
+          "default": false
+        },
+        "jwt_secret": {
+          "type": "string",
+          "default": "homemanager-dev-secret-change-in-production"
+        },
+        "mode": {
+          "$ref": "#/$defs/AuthMode",
+          "default": "local"
+        },
+        "oidc": {
+          "$ref": "#/$defs/OidcConfig",
+          "default": {
+            "client_id": "",
+            "client_secret": "",
+            "enabled": false,
+            "issuer_url": "",
+            "provider_name": "",
+            "redirect_uri": ""
+          }
+        },
+        "session_ttl_hours": {
+          "type": "integer",
+          "format": "int64",
+          "default": 168
+        },
+        "trusted_proxy": {
+          "$ref": "#/$defs/TrustedProxyConfig",
+          "default": {
+            "cidrs": [
+              "10.0.0.0/8",
+              "172.16.0.0/12",
+              "192.168.0.0/16",
+              "127.0.0.1/32",
+              "::1/128"
+            ],
+            "email_header": "x-authentik-email",
+            "enabled": false,
+            "groups_header": "x-authentik-groups",
+            "name_header": "x-authentik-name",
+            "shared_secret": null,
+            "shared_secret_header": "x-homemanager-proxy-secret",
+            "username_header": "x-authentik-username"
+          }
+        }
+      }
+    },
+    "AuthMode": {
+      "type": "string",
+      "enum": [
+        "local",
+        "oidc",
+        "trusted-proxy",
+        "dev"
+      ]
+    },
+    "AutomationDef": {
+      "type": "object",
+      "properties": {
+        "actions": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ActionDef"
+          }
+        },
+        "conditions": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ConditionDef"
+          }
+        },
+        "description": {
+          "type": "string",
+          "default": ""
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "triggers": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TriggerDef"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ]
+    },
+    "AutomationsFile": {
+      "type": "object",
+      "properties": {
+        "automations": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/AutomationDef"
+          }
+        }
+      }
+    },
+    "BridgesConfig": {
+      "type": "object",
+      "properties": {
+        "esphome": {
+          "$ref": "#/$defs/EsphomeBridgeConfig",
+          "default": {
+            "enabled": false,
+            "nodes": []
+          }
+        },
+        "matter": {
+          "$ref": "#/$defs/MatterBridgeConfig",
+          "default": {
+            "enabled": false,
+            "ws_url": "ws://127.0.0.1:5580/ws"
+          }
+        },
+        "simulator": {
+          "$ref": "#/$defs/SimulatorConfig",
+          "default": {
+            "enabled": true
+          }
+        },
+        "zigbee_mqtt": {
+          "$ref": "#/$defs/ZigbeeMqttConfig",
+          "default": {
+            "base_topic": "zigbee2mqtt",
+            "broker_host": "127.0.0.1",
+            "broker_port": 1883,
+            "enabled": false,
+            "ha_discovery_prefix": "homeassistant",
+            "password": null,
+            "username": null
+          }
+        },
+        "zwave": {
+          "$ref": "#/$defs/ZwaveBridgeConfig",
+          "default": {
+            "enabled": false,
+            "ws_url": "ws://127.0.0.1:3000"
+          }
+        }
+      }
+    },
+    "ConditionDef": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "entity_id": {
+              "type": "string"
+            },
+            "is": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "state"
+            }
+          },
+          "required": [
+            "type",
+            "entity_id",
+            "is"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "above": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "default": null
+            },
+            "below": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "default": null
+            },
+            "entity_id": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "numeric_state"
+            }
+          },
+          "required": [
+            "type",
+            "entity_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "after": {
+              "type": "string"
+            },
+            "before": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "time_range"
+            }
+          },
+          "required": [
+            "type",
+            "after",
+            "before"
+          ]
+        }
+      ]
+    },
+    "EsphomeBridgeConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "nodes": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/EsphomeNodeConfig"
+          }
+        }
+      }
+    },
+    "EsphomeNodeConfig": {
+      "type": "object",
+      "properties": {
+        "area_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "password": {
+          "type": "string",
+          "default": ""
+        },
+        "port": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 6053,
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "host"
+      ]
+    },
+    "HomemanagerConfig": {
+      "type": "object",
+      "properties": {
+        "auth": {
+          "$ref": "#/$defs/AuthConfig"
+        },
+        "bridges": {
+          "$ref": "#/$defs/BridgesConfig"
+        },
+        "instance": {
+          "$ref": "#/$defs/InstanceConfig"
+        },
+        "logging": {
+          "$ref": "#/$defs/LoggingConfig",
+          "default": {
+            "format": "pretty",
+            "level": "info"
+          }
+        },
+        "server": {
+          "$ref": "#/$defs/ServerConfig"
+        },
+        "storage": {
+          "$ref": "#/$defs/StorageConfig"
+        }
+      },
+      "required": [
+        "instance",
+        "server",
+        "storage",
+        "auth",
+        "bridges"
+      ]
+    },
+    "InstanceConfig": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "subtitle": {
+          "type": "string",
+          "default": "home"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "LoggingConfig": {
+      "type": "object",
+      "properties": {
+        "format": {
+          "type": "string",
+          "default": "pretty"
+        },
+        "level": {
+          "type": "string",
+          "default": "info"
+        }
+      }
+    },
+    "MatterBridgeConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "ws_url": {
+          "type": "string",
+          "default": "ws://127.0.0.1:5580/ws"
+        }
+      }
+    },
+    "OidcConfig": {
+      "type": "object",
+      "properties": {
+        "client_id": {
+          "type": "string",
+          "default": ""
+        },
+        "client_secret": {
+          "type": "string",
+          "default": ""
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "issuer_url": {
+          "type": "string",
+          "default": ""
+        },
+        "provider_name": {
+          "type": "string",
+          "default": ""
+        },
+        "redirect_uri": {
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "SceneDef": {
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": "string",
+          "default": ""
+        },
+        "entities": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SceneEntityTarget"
+          }
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ]
+    },
+    "SceneEntityTarget": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "entity_id": {
+          "type": "string"
+        },
+        "params": {
+          "default": null
+        }
+      },
+      "required": [
+        "entity_id",
+        "action"
+      ]
+    },
+    "ScenesFile": {
+      "type": "object",
+      "properties": {
+        "scenes": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SceneDef"
+          }
+        }
+      }
+    },
+    "ServerConfig": {
+      "type": "object",
+      "properties": {
+        "cors_origins": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "host": {
+          "type": "string",
+          "default": "0.0.0.0"
+        },
+        "port": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 8123,
+          "maximum": 65535,
+          "minimum": 0
+        }
+      }
+    },
+    "SimulatorConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "StorageConfig": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "default": "auto"
+        }
+      }
+    },
+    "TriggerDef": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "entity_id": {
+              "type": "string"
+            },
+            "from": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "to": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "state"
+            }
+          },
+          "required": [
+            "type",
+            "entity_id",
+            "to"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "above": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "default": null
+            },
+            "below": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "default": null
+            },
+            "entity_id": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "numeric_state"
+            }
+          },
+          "required": [
+            "type",
+            "entity_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "at": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "time"
+            }
+          },
+          "required": [
+            "type",
+            "at"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event_type": {
+              "type": "string"
+            },
+            "match": {
+              "default": null
+            },
+            "type": {
+              "type": "string",
+              "const": "event"
+            }
+          },
+          "required": [
+            "type",
+            "event_type"
+          ]
+        }
+      ]
+    },
+    "TrustedProxyConfig": {
+      "type": "object",
+      "properties": {
+        "cidrs": {
+          "type": "array",
+          "default": [
+            "10.0.0.0/8",
+            "172.16.0.0/12",
+            "192.168.0.0/16",
+            "127.0.0.1/32",
+            "::1/128"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "email_header": {
+          "type": "string",
+          "default": "x-authentik-email"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "groups_header": {
+          "type": "string",
+          "default": "x-authentik-groups"
+        },
+        "name_header": {
+          "type": "string",
+          "default": "x-authentik-name"
+        },
+        "shared_secret": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "shared_secret_header": {
+          "type": "string",
+          "default": "x-homemanager-proxy-secret"
+        },
+        "username_header": {
+          "type": "string",
+          "default": "x-authentik-username"
+        }
+      }
+    },
+    "ZigbeeMqttConfig": {
+      "type": "object",
+      "properties": {
+        "base_topic": {
+          "type": "string",
+          "default": "zigbee2mqtt"
+        },
+        "broker_host": {
+          "type": "string",
+          "default": "127.0.0.1"
+        },
+        "broker_port": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 1883,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "ha_discovery_prefix": {
+          "type": "string",
+          "default": "homeassistant"
+        },
+        "password": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "username": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "ZwaveBridgeConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "ws_url": {
+          "type": "string",
+          "default": "ws://127.0.0.1:3000"
+        }
+      }
+    }
+  }
+}

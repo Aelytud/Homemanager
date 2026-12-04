@@ -1,4 +1,4 @@
-export interface HalcyonUser {
+export interface HomemanagerUser {
   id: string
   username: string
   display_name: string
@@ -15,12 +15,12 @@ export interface ApiTokenItem {
 }
 
 export function useAuth() {
-  const user = useState<HalcyonUser | null>('auth-user', () => null)
+  const user = useState<HomemanagerUser | null>('auth-user', () => null)
   const checked = useState<boolean>('auth-checked', () => false)
 
-  async function fetchMe(): Promise<HalcyonUser | null> {
+  async function fetchMe(): Promise<HomemanagerUser | null> {
     try {
-      const res = await $fetch<{ user: HalcyonUser }>('/api/v1/auth/me')
+      const res = await $fetch<{ user: HomemanagerUser }>('/api/v1/auth/me')
       user.value = res.user
     } catch {
       user.value = null
@@ -30,8 +30,8 @@ export function useAuth() {
     return user.value
   }
 
-  async function login(username: string, password: string): Promise<HalcyonUser> {
-    const res = await $fetch<{ token: string; user: HalcyonUser }>('/api/v1/auth/login', {
+  async function login(username: string, password: string): Promise<HomemanagerUser> {
+    const res = await $fetch<{ token: string; user: HomemanagerUser }>('/api/v1/auth/login', {
       method: 'POST',
       body: { username, password }
     })

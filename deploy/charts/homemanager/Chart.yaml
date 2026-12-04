@@ -1,0 +1,17 @@
+apiVersion: v2
+name: homemanager
+description: Self-hosted smart-home control plane, YAML automation engine, and Timescale telemetry dashboard
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://github.com/Aelytud/Homemanager
+sources:
+  - https://github.com/Aelytud/Homemanager
+keywords:
+  - smart-home
+  - matter
+  - zigbee
+  - automation
+  - homelab
+maintainers:
+  - name: Aelytud

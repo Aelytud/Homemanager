@@ -1,5 +1,5 @@
 <script setup lang="ts">
-const { overview, scenes, refreshOverview, activateScene } = useHalcyon()
+const { overview, scenes, refreshOverview, activateScene } = useHomemanager()
 const range = ref('24h')
 const busyScene = ref<string | null>(null)
 

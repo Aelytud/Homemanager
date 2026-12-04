@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { BridgeItem } from '~/composables/useHalcyon'
+import type { BridgeItem } from '~/composables/useHomemanager'
 
 interface TableColumn<R = any> {
   key: string
@@ -12,7 +12,7 @@ interface TableColumn<R = any> {
   sortValue?: (row: R) => string | number
 }
 
-const { bridges, startPairing, refreshAll } = useHalcyon()
+const { bridges, startPairing, refreshAll } = useHomemanager()
 
 const pairOpen = ref(false)
 const activeBridge = ref<BridgeItem | null>(null)
@@ -65,7 +65,7 @@ async function submitPair() {
     <KPageHeader
       :breadcrumbs="[{ label: 'Protocols' }]"
       title="Official protocol bridges"
-      description="Halcyon connects directly to upstream official protocol servers via WebSocket RPC, MQTT, and ESPHome Native TCP."
+      description="Homemanager connects directly to upstream official protocol servers via WebSocket RPC, MQTT, and ESPHome Native TCP."
       :meta="[
         { value: bridges.filter(b => b.enabled).length, label: 'enabled' },
         { value: bridges.filter(b => b.status === 'online').length, label: 'online', tone: 'success' }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { AutomationItem } from '~/composables/useHalcyon'
+import type { AutomationItem } from '~/composables/useHomemanager'
 
 interface TableColumn<R = any> {
   key: string
@@ -12,7 +12,7 @@ interface TableColumn<R = any> {
   sortValue?: (row: R) => string | number
 }
 
-const { automations, runs, scenes, toggleAutomation, triggerAutomation, activateScene, refreshAll } = useHalcyon()
+const { automations, runs, scenes, toggleAutomation, triggerAutomation, activateScene, refreshAll } = useHomemanager()
 
 const tab = ref('automations')
 const selectedAutoId = ref<string | null>(null)
@@ -178,7 +178,7 @@ const rows = computed(() =>
                 { value: 'automations', label: 'automations.yaml' },
                 { value: 'scenes', label: 'scenes.yaml' },
                 { value: 'areas', label: 'areas.yaml' },
-                { value: 'halcyon', label: 'halcyon.yaml' }
+                { value: 'homemanager', label: 'homemanager.yaml' }
               ]"
             />
             <span class="u-spacer" />

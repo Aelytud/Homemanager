@@ -10,21 +10,21 @@
 
 ```bash
 # Run with in-memory demo telemetry (no external database needed)
-cargo run --bin halcyon -- serve --config-dir ./config
+cargo run --bin homemanager -- serve --config-dir ./config
 
 # Validate YAML bundle
-cargo run --bin halcyon -- validate-config --config-dir ./config
+cargo run --bin homemanager -- validate-config --config-dir ./config
 
 # Export JSON Schema
-cargo run --bin halcyon -- schema --output docs/halcyon.schema.json
+cargo run --bin homemanager -- schema --output docs/homemanager.schema.json
 ```
 
 Environment overrides:
-- `HALCYON_CONFIG_DIR`: Path to YAML config directory (default `./config`)
-- `HALCYON_HOST` / `HALCYON_PORT`: Override server bind address/port (default `0.0.0.0:8123`)
+- `HOMEMANAGER_CONFIG_DIR`: Path to YAML config directory (default `./config`)
+- `HOMEMANAGER_HOST` / `HOMEMANAGER_PORT`: Override server bind address/port (default `0.0.0.0:8123`)
 - `DATABASE_URL`: PostgreSQL/TimescaleDB connection URL
-- `HALCYON_JWT_SECRET` / `HALCYON_SESSION_SECRET`: Signing & cookie AEAD key
-- `HALCYON_LOG_FORMAT`: `pretty` (default) or `json`
+- `HOMEMANAGER_JWT_SECRET` / `HOMEMANAGER_SESSION_SECRET`: Signing & cookie AEAD key
+- `HOMEMANAGER_LOG_FORMAT`: `pretty` (default) or `json`
 
 ## Frontend
 

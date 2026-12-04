@@ -1,17 +1,17 @@
 [workspace]
 resolver = "3"
 members = [
-  "crates/halcyon-core",
-  "crates/halcyon-db",
-  "crates/halcyon-bridges",
-  "crates/halcyon-server",
+  "crates/homemanager-core",
+  "crates/homemanager-db",
+  "crates/homemanager-bridges",
+  "crates/homemanager-server",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-repository = "https://github.com/Aelytud/Halcyon"
+repository = "https://github.com/Aelytud/Homemanager"
 rust-version = "1.95"
 
 [workspace.dependencies]

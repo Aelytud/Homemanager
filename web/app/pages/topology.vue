@@ -1,5 +1,5 @@
 <script setup lang="ts">
-const { topology } = useHalcyon()
+const { topology } = useHomemanager()
 const selectedNodeId = ref<string | null>(null)
 
 watch(

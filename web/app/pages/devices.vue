@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { DeviceItem, EntityItem } from '~/composables/useHalcyon'
+import type { DeviceItem, EntityItem } from '~/composables/useHomemanager'
 
 interface TableColumn<R = any> {
   key: string
@@ -12,7 +12,7 @@ interface TableColumn<R = any> {
   sortValue?: (row: R) => string | number
 }
 
-const { areas, devices, entities, overview, sendCommand, refreshAll } = useHalcyon()
+const { areas, devices, entities, overview, sendCommand, refreshAll } = useHomemanager()
 
 const filterText = ref('')
 const areaFilter = ref('all')

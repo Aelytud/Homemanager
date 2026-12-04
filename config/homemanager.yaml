@@ -1,0 +1,51 @@
+instance:
+  name: homemanager
+  subtitle: home
+
+server:
+  host: 0.0.0.0
+  port: 8123
+
+storage:
+  mode: auto # auto | postgres | memory
+
+auth:
+  bootstrap_admin_username: admin
+  bootstrap_admin_password: homemanager
+  bootstrap_admin_email: admin@homemanager.local
+  jwt_secret: homemanager-dev-secret-change-in-production
+  session_ttl_hours: 168
+  oidc:
+    enabled: false
+    provider_name: authentik
+    issuer_url: https://auth.example.com/application/o/homemanager/
+    client_id: homemanager
+    client_secret: ""
+    redirect_uri: http://localhost:3000/api/v1/auth/oidc/callback
+
+bridges:
+  matter:
+    enabled: false
+    ws_url: ws://127.0.0.1:5580/ws
+  zigbee_mqtt:
+    enabled: false
+    broker_host: 127.0.0.1
+    broker_port: 1883
+    base_topic: zigbee2mqtt
+    ha_discovery_prefix: homeassistant
+    username: null
+    password: null
+  zwave:
+    enabled: false
+    ws_url: ws://127.0.0.1:3000
+  esphome:
+    enabled: false
+    nodes:
+      - id: esphome_rack_meter
+        name: Rack power meter
+        area_id: utility_rack
+        host: 10.10.20.51
+        port: 6053
+        password: ""
+  simulator:
+    enabled: true

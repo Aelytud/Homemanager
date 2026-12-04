@@ -1,5 +1,5 @@
 <script setup lang="ts">
-const { logs } = useHalcyon()
+const { logs } = useHomemanager()
 </script>
 
 <template>

@@ -8,7 +8,7 @@ const route = useRoute()
 const router = useRouter()
 const { initTheme } = useTheme()
 const { user, checked, fetchMe, logout } = useAuth()
-const { overview, entities, scenes, bridges, wsConnected, refreshAll, activateScene, connectWs } = useHalcyon()
+const { overview, entities, scenes, bridges, wsConnected, refreshAll, activateScene, connectWs } = useHomemanager()
 
 const clock = ref('')
 let clockTimer: ReturnType<typeof setInterval> | null = null
@@ -139,8 +139,8 @@ const activeBridgeAlert = computed(() => bridges.value.some(b => b.enabled && b.
   <NuxtPage v-if="isLogin" />
   <div v-else :class="['u-app', !showSidebar && 'no-sidebar']">
     <aside class="u-rail">
-      <NuxtLink to="/" class="u-rail-logo" title="Halcyon">
-        <svg class="u-logo" viewBox="0 0 22 22" aria-label="Halcyon">
+      <NuxtLink to="/" class="u-rail-logo" title="Homemanager">
+        <svg class="u-logo" viewBox="0 0 22 22" aria-label="Homemanager">
           <rect x="2" y="2" width="18" height="18" rx="4" fill="none" stroke="currentColor" stroke-width="1.5" />
           <rect x="2" y="17" width="7" height="3" rx="1" fill="var(--accent)" />
           <path d="M7 7v8M15 7v8M7 11h8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
@@ -174,7 +174,7 @@ const activeBridgeAlert = computed(() => bridges.value.some(b => b.enabled && b.
     <aside v-if="showSidebar" class="u-sidebar">
       <div class="u-sidebar-head">
         <button type="button" class="u-switcher" @click="openCommandMenu">
-          <span class="u-wordmark">halcyon</span>
+          <span class="u-wordmark">homemanager</span>
           <span class="u-switcher-sub">{{ overview?.summary.storage || 'home' }}</span>
           <KIcon name="chevrons-up-down" />
         </button>
@@ -219,7 +219,7 @@ const activeBridgeAlert = computed(() => bridges.value.some(b => b.enabled && b.
       <NuxtPage />
     </main>
 
-    <KStatusLine session="halcyon" :left="statusLeft" :right="statusRight" />
+    <KStatusLine session="homemanager" :left="statusLeft" :right="statusRight" />
     <KCommandMenu :groups="commandGroups" />
     <KShortcutHelp />
     <KToast />

@@ -1,4 +1,4 @@
-# Halcyon
+# Homemanager
 
 A lightweight, Kubernetes-ready smart-home control plane built with **Rust** (`axum` + `tokio`), **Nuxt 4** (extending the `@aelytud/kronos/nuxt` design system layer), declarative **YAML**, and **PostgreSQL + TimescaleDB**.
 
@@ -6,10 +6,10 @@ A lightweight, Kubernetes-ready smart-home control plane built with **Rust** (`a
 
 | Layer | Component | Responsibility |
 | --- | --- | --- |
-| **Core & Runtime** | `crates/halcyon-core` | Typed state registry, in-memory `EventBus`, YAML hot-reload (`notify`), JSON Schema & secret redaction, reactive `AutomationEngine` |
-| **Persistence & Telemetry** | `crates/halcyon-db` | `StateStore` trait with `MemoryStore` fallback and `PostgresStore` (TimescaleDB hypertables + continuous aggregates) |
-| **Protocol Bridges** | `crates/halcyon-bridges` | Clients for `python-matter-server`, `Zigbee2MQTT` + HA Discovery, `Z-Wave JS UI` (*experimental*), `ESPHome` (*experimental*), and `simulator` |
-| **API & CLI** | `crates/halcyon-server` | Single `halcyon` binary (`serve`, `validate-config`, `schema`), REST + WebSocket (`/api/v1/ws`), `/healthz`, `/readyz`, `/metrics`, fail-closed Trusted Proxy & PKCE OIDC |
+| **Core & Runtime** | `crates/homemanager-core` | Typed state registry, in-memory `EventBus`, YAML hot-reload (`notify`), JSON Schema & secret redaction, reactive `AutomationEngine` |
+| **Persistence & Telemetry** | `crates/homemanager-db` | `StateStore` trait with `MemoryStore` fallback and `PostgresStore` (TimescaleDB hypertables + continuous aggregates) |
+| **Protocol Bridges** | `crates/homemanager-bridges` | Clients for `python-matter-server`, `Zigbee2MQTT` + HA Discovery, `Z-Wave JS UI` (*experimental*), `ESPHome` (*experimental*), and `simulator` |
+| **API & CLI** | `crates/homemanager-server` | Single `homemanager` binary (`serve`, `validate-config`, `schema`), REST + WebSocket (`/api/v1/ws`), `/healthz`, `/readyz`, `/metrics`, fail-closed Trusted Proxy & PKCE OIDC |
 | **Web Console** | `web/` | Nuxt 4 SPA extending `@aelytud/kronos/nuxt` (6 themes, `⌘K` command menu, shortcut help, live telemetry, mesh topology & YAML editor) |
 
 ## Official Protocol Integrations
@@ -23,11 +23,11 @@ A lightweight, Kubernetes-ready smart-home control plane built with **Rust** (`a
 
 ```bash
 # Start backend (uses MemoryStore + SimulatorBridge when DATABASE_URL is unset)
-cargo run --bin halcyon -- serve --config-dir ./config
+cargo run --bin homemanager -- serve --config-dir ./config
 
 # Validate YAML bundle or export JSON Schema
-cargo run --bin halcyon -- validate-config --config-dir ./config
-cargo run --bin halcyon -- schema --output docs/halcyon.schema.json
+cargo run --bin homemanager -- validate-config --config-dir ./config
+cargo run --bin homemanager -- schema --output docs/homemanager.schema.json
 
 # Start Nuxt 4 frontend (port 3000, proxies /api -> 127.0.0.1:8123)
 cd web && npm install && npm run dev
@@ -35,8 +35,8 @@ cd web && npm install && npm run dev
 
 ## Containers & Helm
 
-- Root `Dockerfile` builds the distroless `halcyon` binary; `web/Dockerfile` builds the Nuxt Nitro proxy container.
-- Production Kubernetes manifests live in [`deploy/charts/halcyon`](deploy/charts/halcyon), supporting Ingress, Gateway API `HTTPRoute`, `NetworkPolicy`, and Prometheus `ServiceMonitor`.
+- Root `Dockerfile` builds the distroless `homemanager` binary; `web/Dockerfile` builds the Nuxt Nitro proxy container.
+- Production Kubernetes manifests live in [`deploy/charts/homemanager`](deploy/charts/homemanager), supporting Ingress, Gateway API `HTTPRoute`, `NetworkPolicy`, and Prometheus `ServiceMonitor`.
 - Local Docker Compose stack lives in [`deploy/docker-compose.yml`](deploy/docker-compose.yml).
 
 ## Documentation
@@ -45,4 +45,4 @@ cd web && npm install && npm run dev
 - [Local Development](docs/local-dev.md)
 - [Configuration Reference](docs/config-reference.md)
 - [Authentik SSO Setup](docs/authentik-setup.md)
-- [YAML JSON Schema](docs/halcyon.schema.json)
+- [YAML JSON Schema](docs/homemanager.schema.json)

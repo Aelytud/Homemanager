@@ -2,7 +2,7 @@
 import type { ApiTokenItem } from '~/composables/useAuth'
 
 const { user, listTokens, createToken, deleteToken, logout } = useAuth()
-const { overview } = useHalcyon()
+const { overview } = useHomemanager()
 const router = useRouter()
 
 const tokens = ref<ApiTokenItem[]>([])
@@ -72,7 +72,7 @@ async function handleLogout() {
             <dt>Storage backend</dt>
             <dd class="is-mono">{{ overview?.summary.storage || 'memory' }}</dd>
             <dt>OIDC / {{ oidcProvider }}</dt>
-            <dd>{{ oidcEnabled ? 'Enabled' : 'Disabled in halcyon.yaml' }}</dd>
+            <dd>{{ oidcEnabled ? 'Enabled' : 'Disabled in homemanager.yaml' }}</dd>
           </dl>
         </div>
       </section>

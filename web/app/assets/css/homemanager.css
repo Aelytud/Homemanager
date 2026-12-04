@@ -1,0 +1,119 @@
+/* Homemanager layout helpers built strictly from Kronos design tokens */
+
+.h-login-grid {
+  display: grid;
+  grid-template-columns: 1fr 440px;
+  min-height: 100vh;
+  background: var(--bg-000);
+}
+
+.h-login-left {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-12);
+}
+
+.h-login-form-wrap {
+  flex: 1;
+  display: flex;
+  align-items: center;
+}
+
+.h-login-form {
+  width: 320px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.h-login-title {
+  margin: 0 0 var(--space-2);
+  font-size: 32px;
+  line-height: 38px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.h-login-right {
+  margin: var(--space-2);
+  border-radius: var(--radius-lg);
+  background: var(--bg-100);
+  padding: var(--space-8);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.h-yaml-editor {
+  width: 100%;
+  min-height: 420px;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-md);
+  background: var(--bg-200);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 20px;
+  resize: vertical;
+  tab-size: 2;
+}
+
+.h-yaml-editor:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.h-scene-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.h-control-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.h-settings-body {
+  padding: 0 var(--space-6);
+  display: flex;
+  flex-direction: column;
+  gap: 40px;
+}
+
+.h-settings-row {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  gap: var(--space-8);
+}
+
+.h-settings-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  max-width: 480px;
+}
+
+.h-settings-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding: var(--space-6);
+  margin-top: var(--space-4);
+  border-top: 1px solid var(--line);
+}
+
+@media (max-width: 980px) {
+  .h-login-grid {
+    grid-template-columns: 1fr;
+  }
+  .h-settings-row {
+    grid-template-columns: 1fr;
+    gap: var(--space-4);
+  }
+}

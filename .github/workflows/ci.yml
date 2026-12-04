@@ -26,11 +26,11 @@ jobs:
       - name: Test
         run: cargo test --workspace
       - name: Validate configuration bundle
-        run: cargo run --bin halcyon -- validate-config --config-dir config
+        run: cargo run --bin homemanager -- validate-config --config-dir config
       - name: Verify JSON Schema is up to date
         run: |
-          cargo run --bin halcyon -- schema --output docs/halcyon.schema.json
-          git diff --exit-code docs/halcyon.schema.json
+          cargo run --bin homemanager -- schema --output docs/homemanager.schema.json
+          git diff --exit-code docs/homemanager.schema.json
 
   web:
     name: Web (Nuxt typecheck & build)
@@ -59,14 +59,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4
       - name: Lint chart
-        run: helm lint --strict deploy/charts/halcyon --set auth.jwtSecret=ci-placeholder-32-bytes-minimum-key
+        run: helm lint --strict deploy/charts/homemanager --set auth.jwtSecret=ci-placeholder-32-bytes-minimum-key
       - name: Render default templates
-        run: helm template halcyon deploy/charts/halcyon --set auth.jwtSecret=ci-placeholder-32-bytes-minimum-key > /dev/null
+        run: helm template homemanager deploy/charts/homemanager --set auth.jwtSecret=ci-placeholder-32-bytes-minimum-key > /dev/null
       - name: Render OIDC, Ingress, Gateway API, NetPol & ServiceMonitor
         run: >
-          helm template halcyon deploy/charts/halcyon
+          helm template homemanager deploy/charts/homemanager
           --set auth.mode=oidc
-          --set auth.existingSecret=halcyon-secrets
+          --set auth.existingSecret=homemanager-secrets
           --set ingress.enabled=true
           --set gatewayApi.enabled=true
           --set networkPolicy.enabled=true

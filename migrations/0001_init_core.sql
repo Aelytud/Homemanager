@@ -1,4 +1,4 @@
--- Core Halcyon schema for PostgreSQL
+-- Core Homemanager schema for PostgreSQL
 
 CREATE TABLE IF NOT EXISTS users (
   id UUID PRIMARY KEY,

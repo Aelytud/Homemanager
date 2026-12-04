@@ -1,7 +1,7 @@
 <script setup lang="ts">
 const router = useRouter()
 const { login } = useAuth()
-const { refreshAll, connectWs } = useHalcyon()
+const { refreshAll, connectWs } = useHomemanager()
 
 const username = ref('admin')
 const password = ref('')
@@ -58,7 +58,7 @@ async function onSubmit() {
   <div class="h-login-grid">
     <div class="h-login-left">
       <KAsciiField />
-      <span class="u-wordmark" style="position: relative; z-index: 1">halcyon</span>
+      <span class="u-wordmark" style="position: relative; z-index: 1">homemanager</span>
 
       <div class="h-login-form-wrap" style="position: relative; z-index: 1">
         <form class="h-login-form" @submit.prevent="onSubmit">
@@ -97,7 +97,7 @@ async function onSubmit() {
             v-if="oidcConfig?.allow_dev_hints"
             style="margin: 4px 0 0; font-size: 13px; color: var(--ink-muted)"
           >
-            Default dev account: <span class="u-mono">admin</span> / <span class="u-mono">halcyon</span>
+            Default dev account: <span class="u-mono">admin</span> / <span class="u-mono">homemanager</span>
           </p>
           <p
             v-else-if="oidcConfig?.mode === 'trusted-proxy'"
@@ -109,7 +109,7 @@ async function onSubmit() {
       </div>
 
       <span style="position: relative; z-index: 1; font-size: 13px; color: var(--ink-muted)">
-        halcyon · {{ health?.storage || 'memory' }} store
+        homemanager · {{ health?.storage || 'memory' }} store
       </span>
     </div>
 
