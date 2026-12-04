@@ -1,0 +1,70 @@
+scenes:
+  - id: evening_warm
+    name: Evening warm
+    description: Soft warm living lights and closed living blinds.
+    entities:
+      - entity_id: light.living_ceiling
+        action: turn_on
+        params:
+          brightness: 45
+          color_temp: 2700
+      - entity_id: light.living_floor_lamp
+        action: turn_on
+        params:
+          brightness: 60
+          color_temp: 2400
+      - entity_id: cover.living_blinds
+        action: set_position
+        params:
+          position: 15
+
+  - id: focus_office
+    name: Focus office
+    description: Bright neutral desk lighting and office climate at 21 C.
+    entities:
+      - entity_id: light.office_desk
+        action: turn_on
+        params:
+          brightness: 90
+          color_temp: 4200
+      - entity_id: climate.office_thermostat
+        action: set_temperature
+        params:
+          temperature: 21.0
+
+  - id: night_standby
+    name: Night standby
+    description: Dim hallway, turn off kitchen and office lights, lock front door.
+    entities:
+      - entity_id: light.living_ceiling
+        action: turn_off
+        params: {}
+      - entity_id: light.kitchen_counter
+        action: turn_off
+        params: {}
+      - entity_id: light.office_desk
+        action: turn_off
+        params: {}
+      - entity_id: lock.front_door
+        action: lock
+        params: {}
+
+  - id: all_off
+    name: All lights off
+    description: Turn off every light and non-critical outlet across the home.
+    entities:
+      - entity_id: light.living_ceiling
+        action: turn_off
+        params: {}
+      - entity_id: light.living_floor_lamp
+        action: turn_off
+        params: {}
+      - entity_id: light.kitchen_counter
+        action: turn_off
+        params: {}
+      - entity_id: light.office_desk
+        action: turn_off
+        params: {}
+      - entity_id: light.bedroom_bedside
+        action: turn_off
+        params: {}

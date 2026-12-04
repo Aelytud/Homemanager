@@ -1,0 +1,109 @@
+services:
+  timescaledb:
+    image: timescale/timescaledb-ha:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: halcyon
+      POSTGRES_USER: halcyon
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-halcyon}
+    volumes:
+      - timescale_data:/home/postgres/pgdata/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U halcyon -d halcyon"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    ports:
+      - "1883:1883"
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto_data:/mosquitto/data
+
+  zigbee2mqtt:
+    image: koenkk/zigbee2mqtt:latest
+    restart: unless-stopped
+    depends_on:
+      - mosquitto
+    environment:
+      TZ: Europe/Zurich
+    volumes:
+      - zigbee2mqtt_data:/app/data
+      - /run/udev:/run/udev:ro
+    # Uncomment for USB Zigbee coordinators:
+    # devices:
+    #   - /dev/ttyACM0:/dev/ttyACM0
+    ports:
+      - "8080:8080"
+
+  matter-server:
+    image: ghcr.io/home-assistant-libs/python-matter-server:stable
+    restart: unless-stopped
+    network_mode: host
+    security_opt:
+      - apparmor=unconfined
+    volumes:
+      - matter_data:/data
+
+  otbr:
+    image: openthread/otbr:latest
+    profiles: ["thread"]
+    restart: unless-stopped
+    network_mode: host
+    privileged: true
+    volumes:
+      - otbr_data:/data/thread
+
+  zwave-js-ui:
+    image: zwavejs/zwave-js-ui:latest
+    profiles: ["zwave"]
+    restart: unless-stopped
+    ports:
+      - "8091:8091"
+      - "3001:3000"
+    volumes:
+      - zwave_data:/usr/src/app/store
+
+  halcyon-server:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://halcyon:${POSTGRES_PASSWORD:-halcyon}@timescaledb:5432/halcyon
+      HALCYON_CONFIG_DIR: /etc/halcyon
+      HALCYON_JWT_SECRET: ${HALCYON_JWT_SECRET:-change-me-in-production}
+    volumes:
+      - ../config:/etc/halcyon
+    ports:
+      - "8123:8123"
+
+  halcyon-web:
+    build:
+      context: ../web
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - halcyon-server
+    environment:
+      NUXT_API_PROXY_TARGET: http://halcyon-server:8123
+      NUXT_PUBLIC_API_BASE: /api/v1
+      PORT: 3000
+    ports:
+      - "3000:3000"
+
+volumes:
+  timescale_data:
+  mosquitto_data:
+  zigbee2mqtt_data:
+  matter_data:
+  otbr_data:
+  zwave_data:

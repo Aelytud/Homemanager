@@ -1,0 +1,14 @@
+Halcyon has been deployed to namespace {{ .Release.Namespace }}.
+
+Services:
+  - Server API: {{ include "halcyon.fullname" . }}-server:{{ .Values.server.port }}
+  - Web UI:     {{ include "halcyon.fullname" . }}-web:{{ .Values.web.port }}
+
+Health & metrics endpoints on the server:
+  - GET /healthz
+  - GET /readyz
+  - GET /metrics
+{{- if .Values.ingress.enabled }}
+
+Ingress URL: https://{{ .Values.ingress.host }}
+{{- end }}

@@ -1,0 +1,21 @@
+areas:
+  - id: living_room
+    name: Living room
+    floor: ground
+    icon: home
+  - id: kitchen
+    name: Kitchen
+    floor: ground
+    icon: box
+  - id: office
+    name: Office
+    floor: upper
+    icon: server
+  - id: bedroom
+    name: Bedroom
+    floor: upper
+    icon: home
+  - id: utility_rack
+    name: Utility rack
+    floor: basement
+    icon: database

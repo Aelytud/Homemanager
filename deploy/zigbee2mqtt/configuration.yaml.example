@@ -1,0 +1,14 @@
+homeassistant:
+  enabled: true
+mqtt:
+  base_topic: zigbee2mqtt
+  server: mqtt://mosquitto:1883
+serial:
+  # adapter: zstack # or ember / ezsp
+  port: tcp://10.10.20.60:6638
+frontend:
+  enabled: true
+  port: 8080
+advanced:
+  network_key: GENERATE
+  log_level: info

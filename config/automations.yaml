@@ -1,0 +1,74 @@
+automations:
+  - id: auto_evening_living
+    name: Evening living room ambience
+    description: Activate evening warm scene when hallway motion triggers in low ambient light.
+    enabled: true
+    triggers:
+      - type: state
+        entity_id: binary_sensor.living_motion
+        to: "on"
+    conditions:
+      - type: numeric_state
+        entity_id: sensor.living_illuminance
+        below: 45
+    actions:
+      - type: activate_scene
+        scene_id: evening_warm
+      - type: log
+        level: info
+        message: Activated evening_warm after motion in low lux
+
+  - id: auto_office_co2_boost
+    name: Office CO2 ventilation boost
+    description: Turn on office air purifier fan when CO2 exceeds 1000 ppm.
+    enabled: true
+    triggers:
+      - type: numeric_state
+        entity_id: sensor.office_co2
+        above: 1000
+    conditions: []
+    actions:
+      - type: call_service
+        entity_id: fan.office_purifier
+        action: turn_on
+        params:
+          speed: 80
+      - type: log
+        level: warn
+        message: Office CO2 exceeded 1000 ppm, purifier boosted to 80 %
+
+  - id: auto_rack_power_guard
+    name: Rack power threshold alert
+    description: Log a warning if utility rack draw exceeds 450 W.
+    enabled: true
+    triggers:
+      - type: numeric_state
+        entity_id: sensor.rack_power
+        above: 450
+    conditions: []
+    actions:
+      - type: log
+        level: warn
+        message: Utility rack power draw exceeded 450 W threshold
+
+  - id: auto_night_standby
+    name: Night standby lock check
+    description: Ensure front door is locked when night standby scene runs.
+    enabled: true
+    triggers:
+      - type: event
+        event_type: scene_activated
+        match:
+          scene_id: night_standby
+    conditions:
+      - type: state
+        entity_id: lock.front_door
+        is: unlocked
+    actions:
+      - type: call_service
+        entity_id: lock.front_door
+        action: lock
+        params: {}
+      - type: log
+        level: info
+        message: Locked front door during night standby

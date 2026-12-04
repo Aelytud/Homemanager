@@ -1,0 +1,139 @@
+nameOverride: ""
+fullnameOverride: ""
+
+images:
+  backend:
+    repository: ghcr.io/aelytud/halcyon
+    tag: ""
+    pullPolicy: IfNotPresent
+  web:
+    repository: ghcr.io/aelytud/halcyon-web
+    tag: ""
+    pullPolicy: IfNotPresent
+  imagePullSecrets: []
+
+instance:
+  name: halcyon
+  subtitle: home
+
+server:
+  replicas: 1
+  port: 8123
+  corsOrigins: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  nodeSelector: {}
+  tolerations: []
+
+web:
+  replicas: 1
+  port: 3000
+  resources:
+    requests:
+      cpu: 25m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 256Mi
+  nodeSelector: {}
+  tolerations: []
+
+logging:
+  level: info
+  format: json
+
+storage:
+  mode: auto
+  databaseUrl: ""
+  existingSecret: ""
+
+auth:
+  mode: local
+  existingSecret: ""
+  jwtSecret: ""
+  sessionSecret: ""
+  bootstrapAdminUsername: admin
+  bootstrapAdminPassword: ""
+  bootstrapAdminEmail: admin@halcyon.local
+  sessionTtlHours: 168
+  cookieSecure: true
+  adminGroups:
+    - halcyon-admins
+    - admins
+  trustedProxy:
+    enabled: false
+    cidrs:
+      - 10.0.0.0/8
+      - 172.16.0.0/12
+      - 192.168.0.0/16
+    sharedSecret: ""
+  oidc:
+    enabled: false
+    providerName: authentik
+    issuerUrl: ""
+    clientId: ""
+    clientSecret: ""
+    redirectUri: ""
+
+bridges:
+  matter:
+    enabled: false
+    wsUrl: ws://127.0.0.1:5580/ws
+  zigbeeMqtt:
+    enabled: false
+    brokerHost: mosquitto
+    brokerPort: 1883
+    baseTopic: zigbee2mqtt
+    haDiscoveryPrefix: homeassistant
+  zwave:
+    enabled: false
+    wsUrl: ws://127.0.0.1:3001
+  esphome:
+    enabled: false
+  simulator:
+    enabled: true
+
+areasYaml: |
+  areas:
+    - id: living_room
+      name: Living room
+      floor: Ground floor
+    - id: office
+      name: Office
+      floor: First floor
+
+automationsYaml: |
+  automations: []
+
+scenesYaml: |
+  scenes: []
+
+ingress:
+  enabled: false
+  className: ""
+  host: halcyon.example.com
+  annotations: {}
+  tls: []
+
+gatewayApi:
+  enabled: false
+  host: halcyon.example.com
+  parentRefs: []
+
+networkPolicy:
+  enabled: false
+  ingressNamespaceSelector: {}
+  ingressPodSelector: {}
+  allowBridgeEgress: false
+
+metrics:
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    scrapeTimeout: 10s
+    labels: {}
