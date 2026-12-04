@@ -93,10 +93,6 @@ services:
     restart: unless-stopped
     depends_on:
       - homemanager-server
-    environment:
-      NUXT_API_PROXY_TARGET: http://homemanager-server:8123
-      NUXT_PUBLIC_API_BASE: /api/v1
-      PORT: 3000
     ports:
       - "3000:3000"
 

@@ -1,0 +1,41 @@
+stages:
+  - verify
+
+rust:
+  stage: verify
+  image: rust:1.95-bookworm
+  before_script:
+    - rustup component add rustfmt clippy
+  script:
+    - cargo fmt --all -- --check
+    - cargo clippy --workspace --all-targets -- -D warnings
+    - cargo test --workspace
+    - cargo run --bin homemanager -- validate-config --config-dir config
+    - cargo run --bin homemanager -- schema --output docs/homemanager.schema.json
+    - git diff --exit-code docs/homemanager.schema.json
+
+web:
+  stage: verify
+  image: node:24-alpine
+  script:
+    - cd web
+    - npm ci
+    - npm run check
+    - npm run build
+    - npm run lint:kronos
+
+helm:
+  stage: verify
+  image: alpine/helm:3.17.3
+  script:
+    - helm lint --strict deploy/charts/homemanager --set auth.jwtSecret=ci-placeholder-32-bytes-minimum-key
+    - helm template homemanager deploy/charts/homemanager --set auth.jwtSecret=ci-placeholder-32-bytes-minimum-key > /dev/null
+    - >
+      helm template homemanager deploy/charts/homemanager
+      --set auth.mode=oidc
+      --set auth.existingSecret=homemanager-secrets
+      --set ingress.enabled=true
+      --set gatewayApi.enabled=true
+      --set networkPolicy.enabled=true
+      --set metrics.serviceMonitor.enabled=true
+      > /dev/null

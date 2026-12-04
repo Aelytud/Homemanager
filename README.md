@@ -1,6 +1,6 @@
 # Homemanager
 
-A lightweight, Kubernetes-ready smart-home control plane built with **Rust** (`axum` + `tokio`), **Nuxt 4** (extending the `@aelytud/kronos/nuxt` design system layer), declarative **YAML**, and **PostgreSQL + TimescaleDB**.
+A lightweight, Kubernetes-ready smart-home control plane built with **Rust** (`axum` + `tokio`), **SvelteKit 2** (`@aelytud/kronos-ui`), declarative **YAML**, and **PostgreSQL + TimescaleDB**.
 
 ## Architecture
 
@@ -10,7 +10,7 @@ A lightweight, Kubernetes-ready smart-home control plane built with **Rust** (`a
 | **Persistence & Telemetry** | `crates/homemanager-db` | `StateStore` trait with `MemoryStore` fallback and `PostgresStore` (TimescaleDB hypertables + continuous aggregates) |
 | **Protocol Bridges** | `crates/homemanager-bridges` | Clients for `python-matter-server`, `Zigbee2MQTT` + HA Discovery, `Z-Wave JS UI` (*experimental*), `ESPHome` (*experimental*), and `simulator` |
 | **API & CLI** | `crates/homemanager-server` | Single `homemanager` binary (`serve`, `validate-config`, `schema`), REST + WebSocket (`/api/v1/ws`), `/healthz`, `/readyz`, `/metrics`, fail-closed Trusted Proxy & PKCE OIDC |
-| **Web Console** | `web/` | Nuxt 4 SPA extending `@aelytud/kronos/nuxt` (6 themes, `⌘K` command menu, shortcut help, live telemetry, mesh topology & YAML editor) |
+| **Web Console** | `web/` | SvelteKit 2 + Svelte 5 static SPA using `@aelytud/kronos-ui` (6 themes, `⌘K` command menu, shortcut help, live telemetry, mesh topology & YAML editor) |
 
 ## Official Protocol Integrations
 
@@ -29,13 +29,13 @@ cargo run --bin homemanager -- serve --config-dir ./config
 cargo run --bin homemanager -- validate-config --config-dir ./config
 cargo run --bin homemanager -- schema --output docs/homemanager.schema.json
 
-# Start Nuxt 4 frontend (port 3000, proxies /api -> 127.0.0.1:8123)
+# Start SvelteKit 2 frontend (proxies /api -> 127.0.0.1:8123)
 cd web && npm install && npm run dev
 ```
 
 ## Containers & Helm
 
-- Root `Dockerfile` builds the distroless `homemanager` binary; `web/Dockerfile` builds the Nuxt Nitro proxy container.
+- Root `Dockerfile` builds the distroless `homemanager` binary; `web/Dockerfile` builds the static SPA container served by `nginx-unprivileged`.
 - Production Kubernetes manifests live in [`deploy/charts/homemanager`](deploy/charts/homemanager), supporting Ingress, Gateway API `HTTPRoute`, `NetworkPolicy`, and Prometheus `ServiceMonitor`.
 - Local Docker Compose stack lives in [`deploy/docker-compose.yml`](deploy/docker-compose.yml).
 

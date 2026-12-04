@@ -1,4 +1,6 @@
-/* Homemanager layout helpers built strictly from Kronos design tokens */
+@import "@aelytud/kronos-ui/styles.css";
+@import "tailwindcss";
+@import "@aelytud/kronos-ui/tailwind.css";
 
 .h-login-grid {
   display: grid;

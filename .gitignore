@@ -1,7 +1,9 @@
 /target
 web/node_modules
-web/.nuxt
-web/.output
+web/.svelte-kit
+web/build
+web/dist
+web/.npmrc
 .env
 .env.*
 *.log
