@@ -13,6 +13,7 @@ version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/Aelytud/Homemanager"
+publish = false
 rust-version = "1.100"
 
 [workspace.dependencies]
@@ -36,8 +37,9 @@ async-trait = "0.1"
 axum = { version = "0.8", features = ["ws", "macros"] }
 
 # Protocol bridges
-rumqttc = "0.24"
-tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+# MQTT over plain TCP (the config has no TLS option); without the default rustls 0.22-era TLS stack.
+rumqttc = { version = "0.25", default-features = false }
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
 notify = "7.0"
 
 # Database
