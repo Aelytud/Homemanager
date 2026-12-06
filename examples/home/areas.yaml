@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=../../docs/home.schema.json
 areas:
   - id: living_room
     name: Living room

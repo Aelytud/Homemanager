@@ -26,7 +26,7 @@
   import type { DeviceItem, EntityItem } from '$lib/types/homemanager.js';
 
   type DeviceRow = DeviceItem & {
-    area_name: string;
+    areaName: string;
     primary: string;
   } & Record<string, unknown>;
 
@@ -65,11 +65,11 @@
   const filteredDevices = $derived.by(() => {
     const q = filterText.trim().toLowerCase();
     return devices.filter((d) => {
-      if (areaFilter !== 'all' && d.area_id !== areaFilter) return false;
+      if (areaFilter !== 'all' && d.areaId !== areaFilter) return false;
       if (protocolFilter !== 'all' && d.protocol !== protocolFilter) return false;
       if (
         q &&
-        !`${d.name} ${d.manufacturer} ${d.model} ${d.protocol} ${d.ieee_or_node_id}`
+        !`${d.name} ${d.manufacturer} ${d.model} ${d.protocol} ${d.ieeeOrNodeId}`
           .toLowerCase()
           .includes(q)
       ) {
@@ -84,11 +84,11 @@
   );
 
   const deviceEntities = $derived<EntityItem[]>(
-    selectedDevice ? entities.filter((e) => e.device_id === selectedDevice.id) : []
+    selectedDevice ? entities.filter((e) => e.deviceId === selectedDevice.id) : []
   );
 
   function primaryStateFor(deviceId: string): string {
-    const ents = entities.filter((e) => e.device_id === deviceId);
+    const ents = entities.filter((e) => e.deviceId === deviceId);
     const first = ents[0];
     if (!first) return '–';
     return first.unit ? `${first.state} ${first.unit}` : first.state;
@@ -96,7 +96,7 @@
 
   const columns: TableColumn<DeviceRow>[] = [
     { key: 'name', label: 'Name', sortable: true, render: nameCell },
-    { key: 'area_name', label: 'Area', muted: true, sortable: true },
+    { key: 'areaName', label: 'Area', muted: true, sortable: true },
     { key: 'protocol', label: 'Protocol', mono: true, muted: true, sortable: true },
     { key: 'model', label: 'Model', muted: true },
     {
@@ -114,7 +114,7 @@
   const tableRows = $derived<DeviceRow[]>(
     filteredDevices.map((d) => ({
       ...d,
-      area_name: d.area_id ? areaMap.get(d.area_id) || d.area_id : 'Unassigned',
+      areaName: d.areaId ? areaMap.get(d.areaId) || d.areaId : 'Unassigned',
       primary: primaryStateFor(d.id)
     }))
   );
@@ -261,7 +261,7 @@
   {#if selectedDevice}
     <Inspector
       title={selectedDevice.name}
-      subtitle={`${selectedDevice.protocol} · ${selectedDevice.ieee_or_node_id}`}
+      subtitle={`${selectedDevice.protocol} · ${selectedDevice.ieeeOrNodeId}`}
     >
       {#snippet status()}
         <Status tone={toneFor(selectedDevice.status)}>{selectedDevice.status}</Status>
@@ -300,7 +300,7 @@
               {#if ent.capabilities.includes('brightness')}
                 <div style="margin-top: 8px">
                   <Slider
-                    value={Number(ent.attributes?.brightness ?? ent.numeric_value ?? 0)}
+                    value={Number(ent.attributes?.brightness ?? ent.numericValue ?? 0)}
                     label="Brightness"
                     unit="%"
                     min={0}
@@ -313,7 +313,7 @@
               {#if ent.capabilities.includes('position')}
                 <div style="margin-top: 8px">
                   <Slider
-                    value={Number(ent.attributes?.position ?? ent.numeric_value ?? 0)}
+                    value={Number(ent.attributes?.position ?? ent.numericValue ?? 0)}
                     label="Position"
                     unit="%"
                     min={0}
@@ -326,7 +326,7 @@
               {#if ent.capabilities.includes('temperature')}
                 <div style="margin-top: 8px">
                   <Slider
-                    value={Number(ent.attributes?.target_temp ?? ent.numeric_value ?? 21)}
+                    value={Number(ent.attributes?.target_temp ?? ent.numericValue ?? 21)}
                     label="Target"
                     unit="°C"
                     min={15}
@@ -359,12 +359,12 @@
           <dt>Model</dt>
           <dd>{selectedDevice.model}</dd>
           <dt>Firmware</dt>
-          <dd class="is-mono">{selectedDevice.sw_version}</dd>
+          <dd class="is-mono">{selectedDevice.swVersion}</dd>
           <dt>Bridge</dt>
-          <dd class="is-mono">{selectedDevice.bridge_id}</dd>
-          {#if selectedDevice.battery_pct != null}
+          <dd class="is-mono">{selectedDevice.bridgeId}</dd>
+          {#if selectedDevice.batteryPct != null}
             <dt>Battery</dt>
-            <dd>{selectedDevice.battery_pct} %</dd>
+            <dd>{selectedDevice.batteryPct} %</dd>
           {/if}
         </dl>
       </section>

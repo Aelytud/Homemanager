@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=../../docs/home.schema.json
 automations:
   - id: auto_evening_living
     name: Evening living room ambience

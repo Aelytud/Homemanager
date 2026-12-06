@@ -1,6 +1,6 @@
 apiVersion: v2
 name: homemanager
-description: Self-hosted smart-home control plane, YAML automation engine, and Timescale telemetry dashboard
+description: "Self-hosted smart-home control plane (Kronos platform): bridges, YAML automations, telemetry"
 type: application
 version: 0.1.0
 appVersion: "0.1.0"

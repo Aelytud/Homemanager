@@ -1,0 +1,51 @@
+# Device infrastructure for development and testing the bridges against real software:
+#   docker compose -f deploy/compose/devices.yaml up -d                       # MQTT + Zigbee2MQTT + Matter
+#   docker compose -f deploy/compose/devices.yaml --profile zwave up -d       # + Z-Wave JS UI
+#   docker compose -f deploy/compose/devices.yaml --profile thread up -d      # + OpenThread border router
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    ports: ["127.0.0.1:1883:1883"]
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto-data:/mosquitto/data
+
+  zigbee2mqtt:
+    image: koenkk/zigbee2mqtt:2
+    depends_on: [mosquitto]
+    environment:
+      TZ: Europe/Zurich
+    volumes:
+      # Copy zigbee2mqtt/configuration.yaml.example into the volume (or bind-mount it).
+      - zigbee2mqtt-data:/app/data
+      - /run/udev:/run/udev:ro
+    # USB Zigbee coordinator:
+    # devices:
+    #   - /dev/ttyACM0:/dev/ttyACM0
+    ports: ["127.0.0.1:8081:8080"]
+
+  matter-server:
+    image: ghcr.io/home-assistant-libs/python-matter-server:stable
+    network_mode: host # mDNS / IPv6 multicast
+    security_opt: [apparmor=unconfined]
+    volumes: [matter-data:/data]
+
+  zwave-js-ui:
+    image: zwavejs/zwave-js-ui:latest
+    profiles: [zwave]
+    ports: ["127.0.0.1:8091:8091", "127.0.0.1:3001:3000"]
+    volumes: [zwave-data:/usr/src/app/store]
+
+  otbr:
+    image: openthread/otbr:latest
+    profiles: [thread]
+    network_mode: host
+    privileged: true
+    volumes: [otbr-data:/data/thread]
+
+volumes:
+  mosquitto-data: {}
+  zigbee2mqtt-data: {}
+  matter-data: {}
+  zwave-data: {}
+  otbr-data: {}

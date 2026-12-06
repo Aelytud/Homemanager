@@ -1,15 +1,13 @@
-use std::sync::atomic::Ordering;
-
 use axum::Json;
 use axum::extract::{Query, State};
-use axum::http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use homemanager_core::model::HistoryRange;
 
-use crate::auth::AuthUser;
-use crate::error::ApiError;
+use kronos_auth::Principal;
+use kronos_http::ApiError;
+
 use crate::state::AppState;
 
 #[derive(Deserialize)]
@@ -32,53 +30,17 @@ fn default_log_limit() -> usize {
     200
 }
 
-pub async fn healthz() -> Json<Value> {
-    Json(json!({ "status": "ok" }))
-}
-
-pub async fn readyz(
-    State(state): State<AppState>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if !state.ready.load(Ordering::Relaxed) {
-        return Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "status": "starting" })),
-        ));
-    }
-    state.store.ping().await.map_err(|err| {
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "status": "degraded", "error": err.to_string() })),
-        )
-    })?;
-    Ok(Json(json!({
-        "status": "ready",
-        "storage": state.store.backend_name(),
-    })))
-}
-
-pub async fn metrics_endpoint(State(state): State<AppState>) -> Result<String, ApiError> {
-    let Some(handle) = state.prom_handle.as_ref() else {
-        return Ok(String::new());
-    };
-    Ok(handle.render())
-}
-
-pub async fn health(State(state): State<AppState>) -> Json<Value> {
-    let cfg = state.config.snapshot().await.main;
+/// `GET /api/v1/instance`: how the instance presents itself.
+pub async fn instance(_user: Principal, State(state): State<AppState>) -> Json<Value> {
     Json(json!({
-        "status": "ok",
-        "instance": cfg.instance.name,
-        "subtitle": cfg.instance.subtitle,
+        "name": state.config.instance.name,
+        "subtitle": state.config.instance.subtitle,
         "storage": state.store.backend_name(),
-        "auth_mode": cfg.auth.mode,
-        "oidc_enabled": cfg.auth.oidc.enabled,
-        "oidc_provider": cfg.auth.oidc.provider_name,
     }))
 }
 
 pub async fn overview(
-    _user: AuthUser,
+    _user: Principal,
     State(state): State<AppState>,
     Query(q): Query<RangeQuery>,
 ) -> Result<Json<Value>, ApiError> {
@@ -87,7 +49,7 @@ pub async fn overview(
         .store
         .query_power_series(range)
         .await
-        .map_err(|e| ApiError::internal(e.to_string()))?;
+        .map_err(ApiError::internal)?;
 
     let devices = state.registry.list_devices().await;
     let entities = state.registry.list_entities().await;
@@ -131,7 +93,7 @@ pub async fn overview(
             "delta": telemetry.energy_delta_pct,
             "goodWhen": "down",
             "period": "vs yesterday",
-            "trend": telemetry.current_w.iter().rev().take(14).rev().cloned().collect::<Vec<f64>>()
+            "trend": telemetry.current_w.iter().rev().take(14).rev().copied().collect::<Vec<f64>>()
         }),
         json!({
             "label": "Energy today",
@@ -192,20 +154,20 @@ pub async fn overview(
             "devices": devices.len(),
             "entities": entities.len(),
             "degraded": degraded_devices,
-            "active_lights": active_lights,
+            "activeLights": active_lights,
             "automations": automations.len(),
             "scenes": scenes.len(),
             "storage": state.store.backend_name()
         },
         "telemetry": telemetry,
-        "key_metrics": key_metrics,
+        "keyMetrics": key_metrics,
         "uptime": uptime,
         "timeline": timeline
     })))
 }
 
 pub async fn logs(
-    _user: AuthUser,
+    _user: Principal,
     State(state): State<AppState>,
     Query(q): Query<LogsQuery>,
 ) -> Json<Value> {

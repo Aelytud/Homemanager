@@ -141,7 +141,7 @@ impl MatterBridge {
                 format!(
                     "Fabric {}",
                     msg.get("compressed_fabric_id")
-                        .and_then(|v| v.as_u64())
+                        .and_then(Value::as_u64)
                         .unwrap_or(0)
                 ),
                 Some(format!("Matter SDK {sdk}")),
@@ -181,13 +181,13 @@ impl MatterBridge {
     }
 
     async fn ingest_node(&self, ctx: &BridgeContext, node: &Value) {
-        let Some(node_id) = node.get("node_id").and_then(|v| v.as_u64()) else {
+        let Some(node_id) = node.get("node_id").and_then(Value::as_u64) else {
             return;
         };
         let attrs = node.get("attributes").and_then(|v| v.as_object());
         let available = node
             .get("available")
-            .and_then(|v| v.as_bool())
+            .and_then(Value::as_bool)
             .unwrap_or(true);
 
         let vendor = attrs
@@ -374,9 +374,8 @@ pub fn parse_matter_entities(
             }
             let brightness = attrs
                 .get(&format!("{ep}/8/0"))
-                .and_then(|v| v.as_u64())
-                .map(|l| ((l as f64 / 254.0) * 100.0).round())
-                .unwrap_or(100.0);
+                .and_then(Value::as_u64)
+                .map_or(100.0, |l| ((l as f64 / 254.0) * 100.0).round());
             let on = val.as_bool().unwrap_or(false);
             out.push((
                 Entity {
@@ -508,9 +507,11 @@ impl ProtocolBridge for MatterBridge {
                 let pct = cmd
                     .params
                     .get("brightness")
-                    .and_then(|v| v.as_f64())
+                    .and_then(Value::as_f64)
                     .unwrap_or(100.0);
-                let level = ((pct.clamp(0.0, 100.0) / 100.0) * 254.0).round() as u64;
+                // Clamped to 0..=254 before the cast, so it can neither truncate nor lose a sign.
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let level = ((pct.clamp(0.0, 100.0) / 100.0) * 254.0).round() as u8;
                 (
                     8,
                     "MoveToLevelWithOnOff",

@@ -1,0 +1,401 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HomeSchema",
+  "description": "JSON Schema of the home files (`homemanager home-schema`): one schema for all three, each file\nuses one of the top-level keys.",
+  "type": "object",
+  "properties": {
+    "areas": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Area"
+      }
+    },
+    "automations": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/AutomationDef"
+      }
+    },
+    "scenes": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/SceneDef"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "ActionDef": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string"
+            },
+            "entity_id": {
+              "type": "string"
+            },
+            "params": {
+              "default": null
+            },
+            "type": {
+              "type": "string",
+              "const": "call_service"
+            }
+          },
+          "required": [
+            "type",
+            "entity_id",
+            "action"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "scene_id": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "activate_scene"
+            }
+          },
+          "required": [
+            "type",
+            "scene_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "seconds": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "type": {
+              "type": "string",
+              "const": "delay"
+            }
+          },
+          "required": [
+            "type",
+            "seconds"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "level": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "log"
+            }
+          },
+          "required": [
+            "type",
+            "level",
+            "message"
+          ]
+        }
+      ]
+    },
+    "Area": {
+      "type": "object",
+      "properties": {
+        "floor": {
+          "type": "string"
+        },
+        "icon": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "floor"
+      ]
+    },
+    "AutomationDef": {
+      "type": "object",
+      "properties": {
+        "actions": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ActionDef"
+          }
+        },
+        "conditions": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ConditionDef"
+          }
+        },
+        "description": {
+          "type": "string",
+          "default": ""
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "triggers": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TriggerDef"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ]
+    },
+    "ConditionDef": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "entity_id": {
+              "type": "string"
+            },
+            "is": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "state"
+            }
+          },
+          "required": [
+            "type",
+            "entity_id",
+            "is"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "above": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "default": null
+            },
+            "below": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "default": null
+            },
+            "entity_id": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "numeric_state"
+            }
+          },
+          "required": [
+            "type",
+            "entity_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "after": {
+              "type": "string"
+            },
+            "before": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "time_range"
+            }
+          },
+          "required": [
+            "type",
+            "after",
+            "before"
+          ]
+        }
+      ]
+    },
+    "SceneDef": {
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": "string",
+          "default": ""
+        },
+        "entities": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SceneEntityTarget"
+          }
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ]
+    },
+    "SceneEntityTarget": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "entity_id": {
+          "type": "string"
+        },
+        "params": {
+          "default": null
+        }
+      },
+      "required": [
+        "entity_id",
+        "action"
+      ]
+    },
+    "TriggerDef": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "entity_id": {
+              "type": "string"
+            },
+            "from": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "to": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "state"
+            }
+          },
+          "required": [
+            "type",
+            "entity_id",
+            "to"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "above": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "default": null
+            },
+            "below": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "default": null
+            },
+            "entity_id": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "numeric_state"
+            }
+          },
+          "required": [
+            "type",
+            "entity_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "at": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "time"
+            }
+          },
+          "required": [
+            "type",
+            "at"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event_type": {
+              "type": "string"
+            },
+            "match": {
+              "default": null
+            },
+            "type": {
+              "type": "string",
+              "const": "event"
+            }
+          },
+          "required": [
+            "type",
+            "event_type"
+          ]
+        }
+      ]
+    }
+  }
+}

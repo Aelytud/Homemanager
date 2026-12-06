@@ -26,9 +26,8 @@ pub fn encode_varint(mut v: u64, out: &mut Vec<u8>) {
         if v == 0 {
             out.push(byte);
             break;
-        } else {
-            out.push(byte | 0x80);
         }
+        out.push(byte | 0x80);
     }
 }
 
@@ -41,7 +40,7 @@ pub fn decode_varint(buf: &[u8], idx: &mut usize) -> Result<u64> {
         }
         let b = buf[*idx];
         *idx += 1;
-        result |= ((b & 0x7f) as u64) << shift;
+        result |= u64::from(b & 0x7f) << shift;
         if b & 0x80 == 0 {
             return Ok(result);
         }
@@ -75,7 +74,7 @@ pub fn encode_proto_uint32(field_num: u64, v: u32, out: &mut Vec<u8>) {
         return;
     }
     encode_varint(field_num << 3, out);
-    encode_varint(v as u64, out);
+    encode_varint(u64::from(v), out);
 }
 
 pub fn build_hello_request(client_info: &str) -> Vec<u8> {
@@ -168,7 +167,7 @@ impl EsphomeBridge {
                         break;
                     }
                 }
-                _ = tokio::time::sleep(Duration::from_secs(20)) => {
+                () = tokio::time::sleep(Duration::from_secs(20)) => {
                     stream.write_all(&encode_frame(7, &[])).await?; // PingRequest
                 }
             }
@@ -204,7 +203,7 @@ impl ProtocolBridge for EsphomeBridge {
                     match bridge.connect_node(&node_ctx, &node).await {
                         Ok(()) => info!(node = %node.id, "esphome connection closed"),
                         Err(err) => {
-                            warn!(node = %node.id, error = %err, "esphome node unreachable")
+                            warn!(node = %node.id, error = %err, "esphome node unreachable");
                         }
                     }
                     tokio::time::sleep(Duration::from_secs(8)).await;

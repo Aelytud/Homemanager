@@ -67,7 +67,7 @@ impl AutomationEngine {
             if !auto.enabled {
                 continue;
             }
-            if let Some(source) = self.matches_any_trigger(&auto, event)
+            if let Some(source) = Self::matches_any_trigger(&auto, event)
                 && self.check_conditions(&auto.conditions).await
             {
                 self.execute_automation(&auto, &source).await?;
@@ -120,11 +120,7 @@ impl AutomationEngine {
         Ok(())
     }
 
-    fn matches_any_trigger(
-        &self,
-        auto: &AutomationDef,
-        event: &HomemanagerEvent,
-    ) -> Option<String> {
+    fn matches_any_trigger(auto: &AutomationDef, event: &HomemanagerEvent) -> Option<String> {
         for trigger in &auto.triggers {
             match (trigger, event) {
                 (

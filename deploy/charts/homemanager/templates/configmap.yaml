@@ -1,64 +1,10 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ include "homemanager.fullname" . }}-config
+  name: {{ include "app.fullname" . }}-config
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "homemanager.componentLabels" (dict "root" . "component" "server") | nindent 4 }}
+    {{- include "app.labels" . | nindent 4 }}
 data:
-  homemanager.yaml: |
-    instance:
-      name: {{ .Values.instance.name | quote }}
-      subtitle: {{ .Values.instance.subtitle | quote }}
-    server:
-      host: "0.0.0.0"
-      port: {{ .Values.server.port }}
-      cors_origins:
-        {{- toYaml .Values.server.corsOrigins | nindent 8 }}
-    storage:
-      mode: {{ .Values.storage.mode | quote }}
-    logging:
-      level: {{ .Values.logging.level | quote }}
-      format: {{ .Values.logging.format | quote }}
-    auth:
-      mode: {{ .Values.auth.mode | quote }}
-      bootstrap_admin_username: {{ .Values.auth.bootstrapAdminUsername | quote }}
-      bootstrap_admin_email: {{ .Values.auth.bootstrapAdminEmail | quote }}
-      session_ttl_hours: {{ .Values.auth.sessionTtlHours }}
-      cookie_secure: {{ .Values.auth.cookieSecure }}
-      admin_groups:
-        {{- toYaml .Values.auth.adminGroups | nindent 8 }}
-      trusted_proxy:
-        enabled: {{ .Values.auth.trustedProxy.enabled }}
-        cidrs:
-          {{- toYaml .Values.auth.trustedProxy.cidrs | nindent 10 }}
-      oidc:
-        enabled: {{ .Values.auth.oidc.enabled }}
-        provider_name: {{ .Values.auth.oidc.providerName | quote }}
-        issuer_url: {{ .Values.auth.oidc.issuerUrl | quote }}
-        client_id: {{ .Values.auth.oidc.clientId | quote }}
-        redirect_uri: {{ .Values.auth.oidc.redirectUri | quote }}
-    bridges:
-      matter:
-        enabled: {{ .Values.bridges.matter.enabled }}
-        ws_url: {{ .Values.bridges.matter.wsUrl | quote }}
-      zigbee_mqtt:
-        enabled: {{ .Values.bridges.zigbeeMqtt.enabled }}
-        broker_host: {{ .Values.bridges.zigbeeMqtt.brokerHost | quote }}
-        broker_port: {{ .Values.bridges.zigbeeMqtt.brokerPort }}
-        base_topic: {{ .Values.bridges.zigbeeMqtt.baseTopic | quote }}
-        ha_discovery_prefix: {{ .Values.bridges.zigbeeMqtt.haDiscoveryPrefix | quote }}
-      zwave:
-        enabled: {{ .Values.bridges.zwave.enabled }}
-        ws_url: {{ .Values.bridges.zwave.wsUrl | quote }}
-      esphome:
-        enabled: {{ .Values.bridges.esphome.enabled }}
-        nodes: []
-      simulator:
-        enabled: {{ .Values.bridges.simulator.enabled }}
-  areas.yaml: |
-    {{- .Values.areasYaml | nindent 4 }}
-  automations.yaml: |
-    {{- .Values.automationsYaml | nindent 4 }}
-  scenes.yaml: |
-    {{- .Values.scenesYaml | nindent 4 }}
+  {{ .Chart.Name }}.yaml: |
+    {{- toYaml .Values.config | nindent 4 }}

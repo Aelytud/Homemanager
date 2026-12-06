@@ -1,0 +1,40 @@
+# yaml-language-server: $schema=../docs/homemanager.schema.json
+# Production: Authentik OIDC, PostgreSQL/TimescaleDB, Zigbee2MQTT.
+# Secrets (environment): HOMEMANAGER_DATABASE__URL, HOMEMANAGER_AUTH__SESSION__SECRET,
+#   HOMEMANAGER_AUTH__OIDC__CLIENT_SECRET, HOMEMANAGER_BRIDGES__ZIGBEE_MQTT__PASSWORD
+
+server:
+  public_url: "https://home.example.com"
+  trusted_proxies: ["10.42.0.0/16"]
+
+auth:
+  roles:
+    admin: ["homemanager-admins", "admins"]
+  oidc:
+    enabled: true
+    issuer_url: "https://auth.example.com/application/o/homemanager/"
+    client_id: homemanager
+
+instance:
+  name: homemanager
+  subtitle: home
+
+home:
+  dir: /var/lib/homemanager/home
+
+bridges:
+  zigbee_mqtt:
+    enabled: true
+    broker_host: mosquitto
+    broker_port: 1883
+    base_topic: zigbee2mqtt
+    username: homemanager
+  esphome:
+    enabled: true
+    nodes:
+      - id: esphome_rack_meter
+        name: Rack power meter
+        area_id: utility_rack
+        host: 10.10.20.51
+  simulator:
+    enabled: false

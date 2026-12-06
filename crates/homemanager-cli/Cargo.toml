@@ -1,0 +1,33 @@
+[package]
+name = "homemanager-cli"
+description = "Homemanager binary: serve | validate-config | schema | home-schema | hash-password"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "homemanager"
+path = "src/main.rs"
+
+[dependencies]
+homemanager-bridges.workspace = true
+homemanager-core.workspace = true
+homemanager-db.workspace = true
+homemanager-server.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+kronos-auth.workspace = true
+kronos-config.workspace = true
+kronos-db.workspace = true
+kronos-http.workspace = true
+kronos-telemetry.workspace = true
+schemars.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

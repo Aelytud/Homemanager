@@ -11,8 +11,8 @@ anyhow.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
-homemanager-core = { path = "../homemanager-core" }
-homemanager-db = { path = "../homemanager-db" }
+homemanager-core.workspace = true
+homemanager-db.workspace = true
 metrics.workspace = true
 rumqttc.workspace = true
 serde.workspace = true
@@ -21,3 +21,6 @@ tokio.workspace = true
 tokio-tungstenite.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+
+[lints]
+workspace = true

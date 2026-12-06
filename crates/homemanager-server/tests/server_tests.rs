@@ -1,251 +1,287 @@
-use std::collections::HashMap;
-use std::fs;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+#![allow(clippy::unwrap_used)]
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use axum::body::{Body, to_bytes};
 use axum::extract::ConnectInfo;
-use axum::http::{Request, StatusCode, header};
-use serde_json::Value;
-use tokio::sync::Mutex;
-use tower::ServiceExt;
-
+use axum::http::{Method, Request, StatusCode, header};
 use homemanager_bridges::BridgeManager;
 use homemanager_core::automation::AutomationEngine;
 use homemanager_core::bus::EventBus;
-use homemanager_core::config::{ConfigStore, REDACTED_SECRET};
+use homemanager_core::config::Config;
+use homemanager_core::home::HomeStore;
 use homemanager_core::registry::StateRegistry;
-use homemanager_db::StateStore;
 use homemanager_db::memory::MemoryStore;
-use homemanager_server::auth::{self, map_role_from_groups};
-use homemanager_server::build_router;
-use homemanager_server::state::AppState;
+use homemanager_db::{StateStore, StoreTokenVerifier};
+use homemanager_server::{AppState, router};
+use serde_json::{Value, json};
+use tower::ServiceExt as _;
 
-fn write_test_config(dir: &std::path::Path, extra_auth: &str) {
-    fs::create_dir_all(dir).unwrap();
-    fs::write(
-        dir.join("homemanager.yaml"),
-        format!(
-            r#"
-instance:
-  name: homemanager-test
-server:
-  host: 127.0.0.1
-  port: 8123
-storage:
-  mode: memory
-auth:
-  bootstrap_admin_username: admin
-  bootstrap_admin_password: secret-test-password
-  jwt_secret: test-jwt-secret-key
-{extra_auth}
-bridges:
-  simulator:
-    enabled: false
-"#
-        ),
-    )
-    .unwrap();
-    fs::write(dir.join("areas.yaml"), "areas: []\n").unwrap();
-    fs::write(dir.join("automations.yaml"), "automations: []\n").unwrap();
-    fs::write(dir.join("scenes.yaml"), "scenes: []\n").unwrap();
-}
+/// A copy of `examples/home` that tests may write to.
+struct TempHome(PathBuf);
 
-struct TestDir(std::path::PathBuf);
-
-impl TestDir {
+impl TempHome {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("homemanager-test-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-
-    fn path(&self) -> &std::path::Path {
-        &self.0
+        let dir = std::env::temp_dir().join(format!("homemanager-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/home");
+        for f in ["areas.yaml", "automations.yaml", "scenes.yaml"] {
+            std::fs::copy(src.join(f), dir.join(f)).unwrap();
+        }
+        Self(dir)
     }
 }
 
-impl Drop for TestDir {
+impl Drop for TempHome {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
-async fn test_state(extra_auth: &str) -> (axum::Router, TestDir) {
-    let dir = TestDir::new();
-    write_test_config(dir.path(), extra_auth);
-    let config_store = ConfigStore::load_from_dir(dir.path()).unwrap();
-    let bundle = config_store.snapshot().await;
+/// The production stack (Kronos middleware + auth + routes) on a memory store, forward auth
+/// trusted from 10.0.0.0/8, `admin` granted by group `homemanager-admins`.
+async fn app(home: &TempHome) -> axum::Router {
+    let mut cfg = Config::default();
+    cfg.auth.forward_auth.enabled = true;
+    cfg.auth.forward_auth.trusted_proxies = vec!["10.0.0.0/8".parse().unwrap()];
+    cfg.auth
+        .roles
+        .insert("admin".into(), vec!["homemanager-admins".into()]);
+    cfg.home.dir.clone_from(&home.0);
+
     let store: Arc<dyn StateStore> = Arc::new(MemoryStore::new());
-    auth::bootstrap_admin(store.as_ref(), &bundle.main.auth)
-        .await
-        .unwrap();
-    let bus = EventBus::new(64);
-    let registry = StateRegistry::new(bus, bundle.clone());
-    let bridges = BridgeManager::from_config(
-        &bundle.main.bridges,
-        Arc::clone(&registry),
-        Arc::clone(&store),
-    );
+    let home = HomeStore::load_from_dir(&cfg.home.dir).unwrap();
+    let registry = StateRegistry::new(EventBus::new(64), home.snapshot().await);
+    let bridges =
+        BridgeManager::from_config(&cfg.bridges, Arc::clone(&registry), Arc::clone(&store));
     let automation = AutomationEngine::new(Arc::clone(&registry), bridges.clone());
-    let state = AppState {
-        config: config_store,
+    let auth = kronos_auth::Auth::builder(cfg.auth.clone(), &cfg.server)
+        .api_tokens(Arc::new(StoreTokenVerifier(Arc::clone(&store))))
+        .build()
+        .unwrap();
+    let server = kronos_http::Server::new(cfg.server.clone());
+    server.app(auth.install(router(AppState {
+        config: Arc::new(cfg),
+        home,
         registry,
         store,
         bridges,
         automation,
-        http_client: reqwest::Client::new(),
-        cookie_key: AppState::derive_cookie_key("test-jwt-secret-key"),
-        login_limits: Arc::new(Mutex::new(HashMap::new())),
-        prom_handle: None,
-        ready: Arc::new(AtomicBool::new(true)),
-    };
-    let router = build_router(state, &["https://homemanager.example.com".to_string()]);
-    (router, dir)
+    })))
+}
+
+enum As<'a> {
+    Anonymous,
+    User(&'a str),
+    Admin,
+    Untrusted,
+    Token(&'a str),
+}
+
+fn request(method: Method, uri: &str, who: &As<'_>, body: Option<Value>) -> Request<Body> {
+    let mut b = Request::builder().method(method).uri(uri);
+    let mut peer = [10, 0, 0, 5];
+    match who {
+        As::Anonymous => {}
+        As::User(name) => {
+            b = b
+                .header("x-authentik-uid", format!("uid-{name}"))
+                .header("x-authentik-username", *name)
+                .header("x-authentik-groups", "family");
+        }
+        As::Admin => {
+            b = b
+                .header("x-authentik-uid", "uid-root")
+                .header("x-authentik-username", "root")
+                .header("x-authentik-groups", "homemanager-admins");
+        }
+        As::Untrusted => {
+            peer = [192, 168, 1, 50];
+            b = b
+                .header("x-authentik-uid", "uid-root")
+                .header("x-authentik-username", "root")
+                .header("x-authentik-groups", "homemanager-admins");
+        }
+        As::Token(t) => b = b.header(header::AUTHORIZATION, format!("Bearer {t}")),
+    }
+    let mut req = match body {
+        Some(v) => b
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(v.to_string())),
+        None => b.body(Body::empty()),
+    }
+    .unwrap();
+    req.extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from((peer, 4000))));
+    req
+}
+
+async fn call(app: &axum::Router, req: Request<Body>) -> (StatusCode, Value) {
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 #[tokio::test]
-async fn ws_and_protected_routes_require_auth_with_flat_error_json() {
-    let (app, _dir) = test_state("").await;
-
-    let res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/api/v1/ws")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    let body = to_bytes(res.into_body(), 1024 * 16).await.unwrap();
-    let v: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(v["error"], "unauthorized");
-    assert!(v["message"].is_string());
-
-    let healthz = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/healthz")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(healthz.status(), StatusCode::OK);
-    assert_eq!(
-        healthz
-            .headers()
-            .get(header::X_CONTENT_TYPE_OPTIONS)
-            .unwrap(),
-        "nosniff"
-    );
-    assert_eq!(
-        healthz.headers().get(header::X_FRAME_OPTIONS).unwrap(),
-        "DENY"
-    );
+async fn every_route_requires_authentication() {
+    let home = TempHome::new();
+    let app = app(&home).await;
+    for uri in [
+        "/api/v1/instance",
+        "/api/v1/overview",
+        "/api/v1/devices",
+        "/api/v1/entities",
+        "/api/v1/automations",
+        "/api/v1/home/areas",
+        "/api/v1/tokens",
+        "/api/v1/ws",
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(request(Method::GET, uri, &As::Anonymous, None))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "{uri}");
+        assert_eq!(
+            resp.headers()[header::CONTENT_TYPE],
+            "application/problem+json",
+            "{uri}"
+        );
+    }
 }
 
 #[tokio::test]
-async fn config_yaml_endpoint_redacts_secrets() {
-    let (app, _dir) = test_state("").await;
-    let login_res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/v1/auth/login")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    r#"{"username":"admin","password":"secret-test-password"}"#,
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(login_res.status(), StatusCode::OK);
-    let login_json: Value =
-        serde_json::from_slice(&to_bytes(login_res.into_body(), 1024 * 16).await.unwrap()).unwrap();
-    let token = login_json["token"].as_str().unwrap();
-
-    let cfg_res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/api/v1/config/homemanager")
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(cfg_res.status(), StatusCode::OK);
-    let cfg_json: Value =
-        serde_json::from_slice(&to_bytes(cfg_res.into_body(), 1024 * 64).await.unwrap()).unwrap();
-    let yaml = cfg_json["yaml"].as_str().unwrap();
-    assert!(!yaml.contains("secret-test-password"));
-    assert!(!yaml.contains("test-jwt-secret-key"));
-    assert!(yaml.contains(REDACTED_SECRET));
-}
-
-#[tokio::test]
-async fn trusted_proxy_fails_closed_outside_cidr_and_validates_secret() {
-    let (app, _dir) = test_state(
-        r#"
-  mode: trusted-proxy
-  admin_groups:
-    - homemanager-admins
-  trusted_proxy:
-    enabled: true
-    cidrs:
-      - 10.0.0.0/8
-    shared_secret: proxy-top-secret
-"#,
+async fn identity_headers_from_untrusted_peer_are_rejected() {
+    let home = TempHome::new();
+    let (status, body) = call(
+        &app(&home).await,
+        request(Method::GET, "/api/v1/devices", &As::Untrusted, None),
     )
     .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["code"], "unauthenticated");
+}
 
-    // Outside trusted CIDR -> forbidden
-    let mut untrusted_req = Request::builder()
-        .uri("/api/v1/auth/me")
-        .header("x-authentik-username", "elia")
-        .header("x-homemanager-proxy-secret", "proxy-top-secret")
-        .body(Body::empty())
-        .unwrap();
-    untrusted_req
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::new(
-            IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10)),
-            4444,
-        )));
-    let res = app.clone().oneshot(untrusted_req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+#[tokio::test]
+async fn editing_home_files_requires_admin_and_validates() {
+    let home = TempHome::new();
+    let app = app(&home).await;
 
-    // Inside trusted CIDR + valid secret -> accepted with mapped admin role
-    let mut trusted_req = Request::builder()
-        .uri("/api/v1/auth/me")
-        .header("x-authentik-username", "elia")
-        .header("x-authentik-groups", "users,homemanager-admins")
-        .header("x-homemanager-proxy-secret", "proxy-top-secret")
-        .body(Body::empty())
-        .unwrap();
-    trusted_req
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::new(
-            IpAddr::V4(Ipv4Addr::new(10, 42, 0, 9)),
-            4444,
-        )));
-    let res_ok = app.clone().oneshot(trusted_req).await.unwrap();
-    assert_eq!(res_ok.status(), StatusCode::OK);
-    let me: Value =
-        serde_json::from_slice(&to_bytes(res_ok.into_body(), 1024 * 16).await.unwrap()).unwrap();
-    assert_eq!(me["user"]["username"], "elia");
-    assert_eq!(me["user"]["role"], "admin");
+    let (status, body) = call(
+        &app,
+        request(Method::GET, "/api/v1/home/areas", &As::User("alex"), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let yaml = body["yaml"].as_str().unwrap().to_string();
 
-    assert_eq!(
-        map_role_from_groups(&["viewers".into()], &["homemanager-admins".into()]),
-        "viewer"
-    );
+    let put = |who: As<'static>, yaml: &str| {
+        request(
+            Method::PUT,
+            "/api/v1/home/areas",
+            &who,
+            Some(json!({ "yaml": yaml })),
+        )
+    };
+    let (status, _) = call(&app, put(As::User("alex"), &yaml)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = call(&app, put(As::Admin, "areas: [oops")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, _) = call(&app, put(As::Admin, &yaml)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    for name in ["homemanager", "..%2Fsecrets", "areas.yaml.tmp"] {
+        let (status, _) = call(
+            &app,
+            request(
+                Method::GET,
+                &format!("/api/v1/home/{name}"),
+                &As::Admin,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn api_tokens_authenticate_and_are_scoped_to_their_owner() {
+    let home = TempHome::new();
+    let app = app(&home).await;
+
+    let (status, body) = call(
+        &app,
+        request(
+            Method::POST,
+            "/api/v1/tokens",
+            &As::User("alex"),
+            Some(json!({ "name": "cli" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let token = body["token"].as_str().unwrap().to_string();
+    let id = body["record"]["id"].as_str().unwrap().to_string();
+    assert!(token.starts_with("kt_"));
+    assert!(body["record"].get("tokenHash").is_none());
+
+    let (status, _) = call(
+        &app,
+        request(Method::GET, "/api/v1/devices", &As::Token(&token), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // A token cannot mint tokens; another user cannot see or revoke it.
+    let (status, _) = call(
+        &app,
+        request(
+            Method::POST,
+            "/api/v1/tokens",
+            &As::Token(&token),
+            Some(json!({ "name": "x" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (_, body) = call(
+        &app,
+        request(Method::GET, "/api/v1/tokens", &As::User("sam"), None),
+    )
+    .await;
+    assert_eq!(body["tokens"], json!([]));
+    let uri = format!("/api/v1/tokens/{id}");
+    let (status, _) = call(&app, request(Method::DELETE, &uri, &As::User("sam"), None)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _) = call(&app, request(Method::DELETE, &uri, &As::User("alex"), None)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = call(
+        &app,
+        request(Method::GET, "/api/v1/devices", &As::Token(&token), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn api_json_is_camel_case() {
+    let home = TempHome::new();
+    let (status, body) = call(
+        &app(&home).await,
+        request(Method::GET, "/api/v1/overview", &As::User("alex"), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.get("keyMetrics").is_some(), "{body}");
+    assert!(body["summary"].get("activeLights").is_some());
 }

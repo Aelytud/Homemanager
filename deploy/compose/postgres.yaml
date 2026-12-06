@@ -1,0 +1,18 @@
+# Local PostgreSQL with TimescaleDB for development (optional: without database.url Homemanager
+# keeps state in memory):
+#   docker compose -f deploy/compose/postgres.yaml up -d
+#   HOMEMANAGER_DATABASE__URL=postgres://homemanager:homemanager@127.0.0.1:5432/homemanager
+services:
+  timescaledb:
+    image: timescale/timescaledb-ha:pg17
+    environment:
+      POSTGRES_DB: homemanager
+      POSTGRES_USER: homemanager
+      POSTGRES_PASSWORD: homemanager
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: [timescale-data:/home/postgres/pgdata/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U homemanager -d homemanager"]
+      interval: 5s
+volumes:
+  timescale-data: {}

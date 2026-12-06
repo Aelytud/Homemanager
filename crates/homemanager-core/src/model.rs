@@ -90,6 +90,7 @@ pub struct Area {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Device {
     pub id: String,
     pub name: String,
@@ -109,6 +110,7 @@ pub struct Device {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Entity {
     pub id: String,
     pub device_id: String,
@@ -129,6 +131,7 @@ pub struct Entity {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EntityCommand {
     pub entity_id: String,
     pub action: String,
@@ -137,6 +140,7 @@ pub struct EntityCommand {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HistoryPoint {
     pub recorded_at: DateTime<Utc>,
     pub entity_id: String,
@@ -180,6 +184,7 @@ impl HistoryRange {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BridgeInfo {
     pub id: String,
     pub name: String,
@@ -196,6 +201,7 @@ pub struct BridgeInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PairingRequest {
     pub code: Option<String>,
     pub duration_sec: Option<u64>,
@@ -204,6 +210,7 @@ pub struct PairingRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PairingResponse {
     pub bridge_id: String,
     pub started: bool,
@@ -211,6 +218,7 @@ pub struct PairingResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TopologyZone {
     pub x: f64,
     pub y: f64,
@@ -220,18 +228,21 @@ pub struct TopologyZone {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TopologyMeter {
     pub label: String,
     pub value: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TopologyNodeStatus {
     pub tone: Option<String>,
     pub label: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TopologyNode {
     pub id: String,
     pub name: String,
@@ -248,6 +259,7 @@ pub struct TopologyNode {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TopologyLink {
     pub from: String,
     pub to: String,
@@ -261,6 +273,7 @@ pub struct TopologyLink {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TopologyGraph {
     pub zones: Vec<TopologyZone>,
     pub nodes: Vec<TopologyNode>,
@@ -355,6 +368,7 @@ fn default_true() -> bool {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AutomationRun {
     pub id: Uuid,
     pub automation_id: String,
@@ -384,6 +398,7 @@ pub struct SceneDef {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LogEntry {
     pub id: u64,
     pub time: String,
@@ -394,6 +409,7 @@ pub struct LogEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TimelineItem {
     pub time: String,
     pub title: String,
@@ -405,6 +421,7 @@ pub struct TimelineItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PowerTelemetry {
     pub labels: Vec<String>,
     pub current_w: Vec<f64>,
@@ -417,6 +434,7 @@ pub struct PowerTelemetry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HourlyBar {
     pub label: String,
     pub tip: String,
@@ -424,28 +442,24 @@ pub struct HourlyBar {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AreaBar {
     pub label: String,
     pub value: f64,
     pub display: String,
 }
 
+/// A personal API token (the plaintext is only shown once, on creation).
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct UserRecord {
-    pub id: Uuid,
-    pub username: String,
-    pub display_name: String,
-    pub email: Option<String>,
-    pub password_hash: Option<String>,
-    pub role: String,
-    pub oidc_subject: Option<String>,
-    pub created_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ApiTokenRecord {
     pub id: Uuid,
-    pub user_id: Uuid,
+    /// Principal subject of the owner.
+    pub subject: String,
+    pub username: String,
+    pub display_name: Option<String>,
+    /// Groups of the owner when the token was created (they grant the token's roles).
+    pub groups: Vec<String>,
     pub name: String,
     pub token_prefix: String,
     pub last_used_at: Option<DateTime<Utc>>,
@@ -453,7 +467,11 @@ pub struct ApiTokenRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum HomemanagerEvent {
     StateChanged {
         entity: Entity,

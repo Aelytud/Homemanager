@@ -1,26 +1,5 @@
 -- Core Homemanager schema for PostgreSQL
 
-CREATE TABLE IF NOT EXISTS users (
-  id UUID PRIMARY KEY,
-  username TEXT NOT NULL UNIQUE,
-  display_name TEXT NOT NULL,
-  email TEXT,
-  password_hash TEXT,
-  role TEXT NOT NULL DEFAULT 'admin',
-  oidc_subject TEXT UNIQUE,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-CREATE TABLE IF NOT EXISTS api_tokens (
-  id UUID PRIMARY KEY,
-  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  name TEXT NOT NULL,
-  token_prefix TEXT NOT NULL,
-  token_hash TEXT NOT NULL UNIQUE,
-  last_used_at TIMESTAMPTZ,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
 CREATE TABLE IF NOT EXISTS areas (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,

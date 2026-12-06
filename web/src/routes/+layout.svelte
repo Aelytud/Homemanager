@@ -10,7 +10,6 @@
     initKronosTheme,
     registerHotkey,
     type AelytudAppEntry,
-    type AelytudPrincipal,
     type CommandGroup,
     type NavGroupDef,
     type StatusLineSegment
@@ -18,19 +17,16 @@
   import {
     activateScene,
     connectWs,
-    fetchMe,
     getAutomations,
     getBridges,
     getDevices,
     getEntities,
     getOverview,
     getScenes,
-    getUser,
-    isAuthChecked,
     isWsConnected,
-    logoutUser,
     refreshAll
   } from '$lib/state/home.svelte.js';
+  import { session } from '$lib/state/session.svelte.js';
 
   interface Props {
     children: Snippet;
@@ -54,16 +50,16 @@
   });
 
   const currentPath = $derived(page.url.pathname);
-  const isLogin = $derived(currentPath === '/login');
+  const isLogin = $derived(currentPath.startsWith('/login'));
 
   $effect(() => {
     if (isLogin) return;
-    if (bootstrapped && getUser()) return;
+    if (bootstrapped && session.user) return;
     bootstrapped = true;
 
+    // Anonymous users are redirected to /login by the API client (401 handler).
     void (async () => {
-      const me = await fetchMe();
-      if (!me) {
+      if (!(await session.load())) {
         await goto('/login', { replaceState: true });
         return;
       }
@@ -106,8 +102,6 @@
     };
   });
 
-  const user = $derived(getUser());
-  const checked = $derived(isAuthChecked());
   const overview = $derived(getOverview());
   const devices = $derived(getDevices());
   const entities = $derived(getEntities());
@@ -135,17 +129,6 @@
     }
   ]);
 
-  const shellPrincipal = $derived<AelytudPrincipal | null>(
-    user
-      ? {
-          uid: user.id,
-          username: user.display_name || user.username,
-          email: user.email ?? `${entities.length} entities`,
-          groups: [user.role],
-          isAdmin: user.role === 'admin'
-        }
-      : null
-  );
 
   const navGroups = $derived<NavGroupDef[]>([
     {
@@ -216,7 +199,7 @@
     if (degradedCount > 0) {
       segs.push({ text: `${degradedCount} degraded`, tone: 'warning' });
     }
-    const power = overview?.telemetry.current_power_w;
+    const power = overview?.telemetry.currentPowerW;
     if (power != null) {
       segs.push({ text: `${Math.round(power)} W` });
     }
@@ -255,13 +238,7 @@
       title: 'System',
       items: [
         { label: 'Refresh telemetry', onRun: () => void refreshAll() },
-        {
-          label: 'Sign out',
-          onRun: async () => {
-            await logoutUser();
-            await goto('/login');
-          }
-        }
+        { label: 'Sign out', onRun: () => void session.logout() }
       ]
     }
   ]);
@@ -278,15 +255,15 @@
     {apps}
     {navGroups}
     {commandGroups}
-    principal={shellPrincipal}
+    principal={session.shellPrincipal}
     settingsHref="/settings"
     {statusLeft}
     {statusRight}
   >
     {#snippet sidebarFooter()}
       <UserRow
-        name={user?.display_name || (checked ? 'Administrator' : 'Loading')}
-        email={user?.email || `${entities.length} entities`}
+        name={session.name || (session.loaded ? 'Signed out' : 'Loading')}
+        email={session.user?.email || `${entities.length} entities`}
         onclick={() => void goto('/settings')}
       />
     {/snippet}

@@ -13,7 +13,7 @@
     type TableColumn,
     type TimelineItem
   } from '@aelytud/kronos-ui';
-  import { configApi } from '$lib/api/homemanager.js';
+  import { homeApi, type HomeFile } from '$lib/api/homemanager.js';
   import {
     activateScene,
     getAutomations,
@@ -26,13 +26,13 @@
   import type { AutomationItem } from '$lib/types/homemanager.js';
 
   type AutomationRow = AutomationItem & {
-    triggers_count: number;
-    actions_count: number;
+    triggersCount: number;
+    actionsCount: number;
   } & Record<string, unknown>;
 
   let tab = $state('automations');
   let selectedAutoId = $state<string | null>(null);
-  let yamlFile = $state('automations');
+  let yamlFile = $state<HomeFile>('automations');
   let yamlContent = $state('');
   let yamlMessage = $state<string | null>(null);
   let yamlError = $state<string | null>(null);
@@ -52,11 +52,11 @@
     automations.find((a) => a.id === selectedAutoId) || automations[0] || null
   );
 
-  async function loadYamlFile(name: string): Promise<void> {
+  async function loadYamlFile(name: HomeFile): Promise<void> {
     yamlError = null;
     yamlMessage = null;
     try {
-      const res = await configApi.getYaml(name);
+      const res = await homeApi.getFile(name);
       yamlContent = res.yaml;
     } catch (err) {
       yamlError = err instanceof Error ? err.message : 'Could not load YAML file.';
@@ -74,7 +74,7 @@
     yamlError = null;
     yamlMessage = null;
     try {
-      await configApi.saveYaml(yamlFile, yamlContent);
+      await homeApi.saveFile(yamlFile, yamlContent);
       await refreshAll();
       yamlMessage = `Validated and reloaded ${yamlFile}.yaml`;
     } catch (err) {
@@ -103,26 +103,26 @@
   const columns: TableColumn<AutomationRow>[] = [
     { key: 'name', label: 'Automation', sortable: true, render: nameCell },
     { key: 'id', label: 'ID', mono: true, muted: true },
-    { key: 'triggers_count', label: 'Triggers', num: true, muted: true },
-    { key: 'actions_count', label: 'Actions', num: true, muted: true },
+    { key: 'triggersCount', label: 'Triggers', num: true, muted: true },
+    { key: 'actionsCount', label: 'Actions', num: true, muted: true },
     { key: 'enabled', label: 'State', width: '110px', render: enabledCell }
   ];
 
   const rows = $derived<AutomationRow[]>(
     automations.map((a) => ({
       ...a,
-      triggers_count: a.triggers.length,
-      actions_count: a.actions.length
+      triggersCount: a.triggers.length,
+      actionsCount: a.actions.length
     }))
   );
 
   const recentRunsTimeline = $derived<TimelineItem[]>(
     runs
-      .filter((r) => r.automation_id === selectedAuto?.id)
+      .filter((r) => r.automationId === selectedAuto?.id)
       .slice(0, 8)
       .map((r) => ({
-        time: r.executed_at.slice(11, 16),
-        title: r.trigger_source,
+        time: r.executedAt.slice(11, 16),
+        title: r.triggerSource,
         detail: r.detail,
         tone: r.status === 'ok' ? 'success' : 'warning'
       }))
@@ -224,11 +224,10 @@
             items={[
               { value: 'automations', label: 'automations.yaml' },
               { value: 'scenes', label: 'scenes.yaml' },
-              { value: 'areas', label: 'areas.yaml' },
-              { value: 'homemanager', label: 'homemanager.yaml' }
+              { value: 'areas', label: 'areas.yaml' }
             ]}
             onchange={(next) => {
-              yamlFile = next;
+              yamlFile = next as HomeFile;
             }}
           />
           <span class="u-spacer"></span>

@@ -1,45 +1,31 @@
 [package]
 name = "homemanager-server"
+description = "Homemanager HTTP + WebSocket API (/api/v1)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
-[[bin]]
-name = "homemanager"
-path = "src/main.rs"
-
 [dependencies]
-aes-gcm.workspace = true
+homemanager-bridges.workspace = true
+homemanager-core.workspace = true
+homemanager-db.workspace = true
 anyhow.workspace = true
-argon2.workspace = true
 axum.workspace = true
-base64.workspace = true
 chrono.workspace = true
-clap.workspace = true
 futures-util.workspace = true
-homemanager-bridges = { path = "../homemanager-bridges" }
-homemanager-core = { path = "../homemanager-core" }
-homemanager-db = { path = "../homemanager-db" }
-hex.workspace = true
-ipnet.workspace = true
-jsonwebtoken.workspace = true
+kronos-auth.workspace = true
+kronos-http.workspace = true
 metrics.workspace = true
-metrics-exporter-prometheus.workspace = true
-rand.workspace = true
-reqwest.workspace = true
-schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-serde_yaml_ng.workspace = true
-sha2.workspace = true
-subtle.workspace = true
 tokio.workspace = true
-tower-http.workspace = true
 tracing.workspace = true
-tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 tower.workspace = true
+
+[lints]
+workspace = true

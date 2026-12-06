@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=../docs/homemanager.schema.json
+# Local development: simulated devices, in-memory store (add database.url for PostgreSQL from
+# deploy/compose), dev login.
+#   cargo run --bin homemanager -- serve --config examples/homemanager.dev.yaml
+
+server:
+  bind: 127.0.0.1:8080
+  admin_bind: 127.0.0.1:9090
+  public_url: "http://localhost:5173"
+
+telemetry:
+  log_level: debug
+  log_format: pretty
+
+auth:
+  roles:
+    admin: ["homemanager-admins"]
+  dev:
+    enabled: true
+    username: alex
+    groups: [homemanager-admins]
+
+home:
+  dir: examples/home
+
+bridges:
+  simulator:
+    enabled: true

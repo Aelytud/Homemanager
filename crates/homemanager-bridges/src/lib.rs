@@ -200,7 +200,7 @@ mod tests {
         let len = decode_varint(&hello, &mut idx).unwrap();
         let msg_type = decode_varint(&hello, &mut idx).unwrap();
         assert_eq!(msg_type, 1);
-        assert_eq!(hello.len() - idx, len as usize);
+        assert_eq!(hello.len() - idx, usize::try_from(len).unwrap());
 
         let conn = build_connect_request("secret");
         assert_eq!(conn[0], 0x00);

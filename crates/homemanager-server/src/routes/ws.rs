@@ -7,11 +7,16 @@ use serde::Deserialize;
 use homemanager_core::automation::CommandExecutor;
 use homemanager_core::model::EntityCommand;
 
-use crate::auth::AuthUser;
+use kronos_auth::Principal;
+
 use crate::state::AppState;
 
 #[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 enum ClientWsFrame {
     Command {
         entity_id: String,
@@ -37,7 +42,7 @@ impl Drop for WsClientGuard {
 }
 
 pub async fn ws_handler(
-    _user: AuthUser,
+    _user: Principal,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
 ) -> impl IntoResponse {

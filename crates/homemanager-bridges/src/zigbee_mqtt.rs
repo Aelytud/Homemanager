@@ -264,7 +264,7 @@ impl ZigbeeMqttBridge {
             ("illuminance", "lx"),
             ("battery", "%"),
         ] {
-            if let Some(v) = state_obj.get(prop).and_then(|n| n.as_f64()) {
+            if let Some(v) = state_obj.get(prop).and_then(Value::as_f64) {
                 let id = format!("sensor.{slug}_{prop}");
                 let _ = ctx
                     .registry
@@ -412,8 +412,10 @@ pub fn parse_ha_discovery(topic: &str, cfg: &Value) -> Option<(Device, Entity, O
     let dev_id = cfg
         .pointer("/device/identifiers/0")
         .and_then(|v| v.as_str())
-        .map(|s| format!("mqtt_{}", slugify(s)))
-        .unwrap_or_else(|| format!("mqtt_{obj_id}"));
+        .map_or_else(
+            || format!("mqtt_{obj_id}"),
+            |s| format!("mqtt_{}", slugify(s)),
+        );
     let device = Device {
         id: dev_id.clone(),
         name: cfg
@@ -532,7 +534,7 @@ impl ProtocolBridge for ZigbeeMqttBridge {
                 let pct = cmd
                     .params
                     .get("brightness")
-                    .and_then(|v| v.as_f64())
+                    .and_then(Value::as_f64)
                     .unwrap_or(100.0);
                 json!({ "state": "ON", "brightness": ((pct / 100.0) * 254.0).round() })
             }

@@ -952,8 +952,8 @@ impl ProtocolBridge for SimulatorBridge {
                 let b = cmd
                     .params
                     .get("brightness")
-                    .and_then(|v| v.as_f64())
-                    .or_else(|| cmd.params.get("speed").and_then(|v| v.as_f64()))
+                    .and_then(serde_json::Value::as_f64)
+                    .or_else(|| cmd.params.get("speed").and_then(serde_json::Value::as_f64))
                     .or_else(|| current.numeric_value.filter(|v| *v > 0.0))
                     .unwrap_or(75.0);
                 (
@@ -986,7 +986,7 @@ impl ProtocolBridge for SimulatorBridge {
                 let b = cmd
                     .params
                     .get("brightness")
-                    .and_then(|v| v.as_f64())
+                    .and_then(serde_json::Value::as_f64)
                     .unwrap_or(50.0)
                     .clamp(0.0, 100.0);
                 (
@@ -999,7 +999,7 @@ impl ProtocolBridge for SimulatorBridge {
                 let ct = cmd
                     .params
                     .get("color_temp")
-                    .and_then(|v| v.as_f64())
+                    .and_then(serde_json::Value::as_f64)
                     .unwrap_or(3000.0);
                 (
                     current.state.clone(),
@@ -1011,7 +1011,7 @@ impl ProtocolBridge for SimulatorBridge {
                 let t = cmd
                     .params
                     .get("temperature")
-                    .and_then(|v| v.as_f64())
+                    .and_then(serde_json::Value::as_f64)
                     .unwrap_or(21.0);
                 (
                     "heat".to_string(),
@@ -1023,7 +1023,7 @@ impl ProtocolBridge for SimulatorBridge {
                 let pos = cmd
                     .params
                     .get("position")
-                    .and_then(|v| v.as_f64())
+                    .and_then(serde_json::Value::as_f64)
                     .unwrap_or(50.0)
                     .clamp(0.0, 100.0);
                 (

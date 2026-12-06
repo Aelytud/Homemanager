@@ -1,13 +1,12 @@
 use anyhow::Result;
 use chrono::{DateTime, Duration, Timelike, Utc};
-use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
-use tracing::{info, warn};
+
 use uuid::Uuid;
 
 use homemanager_core::model::{
     ApiTokenRecord, Area, AreaBar, AutomationRun, Device, Entity, HistoryPoint, HistoryRange,
-    HourlyBar, PowerTelemetry, UserRecord,
+    HourlyBar, PowerTelemetry,
 };
 
 use crate::StateStore;
@@ -18,40 +17,13 @@ pub struct PostgresStore {
 }
 
 impl PostgresStore {
-    pub async fn connect(database_url: &str) -> Result<Self> {
-        let pool = PgPoolOptions::new()
-            .max_connections(16)
-            .connect(database_url)
-            .await?;
-
-        let init_sql = include_str!("../../../migrations/0001_init_core.sql");
-        sqlx::raw_sql(init_sql).execute(&pool).await?;
-
-        let ts_sql = include_str!("../../../migrations/0002_timescale_history.sql");
-        let has_timescale = match sqlx::raw_sql(ts_sql).execute(&pool).await {
-            Ok(_) => {
-                info!("PostgreSQL + TimescaleDB migrations applied");
-                true
-            }
-            Err(err) => {
-                warn!(error = %err, "TimescaleDB extension unavailable, falling back to plain PostgreSQL table");
-                sqlx::raw_sql(
-                    "CREATE TABLE IF NOT EXISTS entity_history (
-                        recorded_at TIMESTAMPTZ NOT NULL,
-                        entity_id TEXT NOT NULL,
-                        state TEXT NOT NULL,
-                        numeric_value DOUBLE PRECISION,
-                        attributes JSONB NOT NULL DEFAULT '{}'::jsonb
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_entity_history_entity_time
-                        ON entity_history (entity_id, recorded_at DESC);",
-                )
-                .execute(&pool)
-                .await?;
-                false
-            }
-        };
-
+    /// Wraps a migrated pool (see `kronos_db::connect` / `migrate`).
+    pub async fn new(pool: PgPool) -> Result<Self> {
+        let has_timescale: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb')",
+        )
+        .fetch_one(&pool)
+        .await?;
         Ok(Self {
             pool,
             has_timescale,
@@ -337,7 +309,7 @@ impl StateStore for PostgresStore {
              ORDER BY executed_at DESC
              LIMIT $1",
         )
-        .bind(limit as i64)
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
         .fetch_all(&self.pool)
         .await?;
 
@@ -355,108 +327,28 @@ impl StateStore for PostgresStore {
             .collect())
     }
 
-    async fn count_users(&self) -> Result<i64> {
-        let row = sqlx::query("SELECT COUNT(*) AS cnt FROM users")
-            .fetch_one(&self.pool)
-            .await?;
-        Ok(row.get("cnt"))
-    }
-
-    async fn get_user_by_username(&self, username: &str) -> Result<Option<UserRecord>> {
-        let row = sqlx::query(
-            "SELECT id, username, display_name, email, password_hash, role, oidc_subject, created_at
-             FROM users WHERE username = $1",
-        )
-        .bind(username)
-        .fetch_optional(&self.pool)
-        .await?;
-
-        Ok(row.map(|r| UserRecord {
-            id: r.get("id"),
-            username: r.get("username"),
-            display_name: r.get("display_name"),
-            email: r.get("email"),
-            password_hash: r.get("password_hash"),
-            role: r.get("role"),
-            oidc_subject: r.get("oidc_subject"),
-            created_at: r.get("created_at"),
-        }))
-    }
-
-    async fn get_user_by_oidc_subject(&self, sub: &str) -> Result<Option<UserRecord>> {
-        let row = sqlx::query(
-            "SELECT id, username, display_name, email, password_hash, role, oidc_subject, created_at
-             FROM users WHERE oidc_subject = $1",
-        )
-        .bind(sub)
-        .fetch_optional(&self.pool)
-        .await?;
-
-        Ok(row.map(|r| UserRecord {
-            id: r.get("id"),
-            username: r.get("username"),
-            display_name: r.get("display_name"),
-            email: r.get("email"),
-            password_hash: r.get("password_hash"),
-            role: r.get("role"),
-            oidc_subject: r.get("oidc_subject"),
-            created_at: r.get("created_at"),
-        }))
-    }
-
-    async fn upsert_user(&self, user: &UserRecord) -> Result<()> {
-        sqlx::query(
-            "INSERT INTO users (id, username, display_name, email, password_hash, role, oidc_subject, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-             ON CONFLICT (username) DO UPDATE SET
-               display_name = EXCLUDED.display_name,
-               email = EXCLUDED.email,
-               password_hash = COALESCE(EXCLUDED.password_hash, users.password_hash),
-               role = EXCLUDED.role,
-               oidc_subject = COALESCE(EXCLUDED.oidc_subject, users.oidc_subject)",
-        )
-        .bind(user.id)
-        .bind(&user.username)
-        .bind(&user.display_name)
-        .bind(&user.email)
-        .bind(&user.password_hash)
-        .bind(&user.role)
-        .bind(&user.oidc_subject)
-        .bind(user.created_at)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    async fn list_api_tokens(&self, user_id: Uuid) -> Result<Vec<ApiTokenRecord>> {
+    async fn list_api_tokens(&self, subject: &str) -> Result<Vec<ApiTokenRecord>> {
         let rows = sqlx::query(
-            "SELECT id, user_id, name, token_prefix, last_used_at, created_at
-             FROM api_tokens WHERE user_id = $1 ORDER BY created_at DESC",
+            "SELECT id, subject, username, display_name, groups, name, token_prefix, last_used_at, created_at
+             FROM api_tokens WHERE subject = $1 ORDER BY created_at DESC",
         )
-        .bind(user_id)
+        .bind(subject)
         .fetch_all(&self.pool)
         .await?;
-
-        Ok(rows
-            .into_iter()
-            .map(|r| ApiTokenRecord {
-                id: r.get("id"),
-                user_id: r.get("user_id"),
-                name: r.get("name"),
-                token_prefix: r.get("token_prefix"),
-                last_used_at: r.get("last_used_at"),
-                created_at: r.get("created_at"),
-            })
-            .collect())
+        Ok(rows.iter().map(token_from_row).collect())
     }
 
     async fn create_api_token(&self, record: &ApiTokenRecord, token_hash: &str) -> Result<()> {
         sqlx::query(
-            "INSERT INTO api_tokens (id, user_id, name, token_prefix, token_hash, last_used_at, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            "INSERT INTO api_tokens
+               (id, subject, username, display_name, groups, name, token_prefix, token_hash, last_used_at, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         )
         .bind(record.id)
-        .bind(record.user_id)
+        .bind(&record.subject)
+        .bind(&record.username)
+        .bind(&record.display_name)
+        .bind(&record.groups)
         .bind(&record.name)
         .bind(&record.token_prefix)
         .bind(token_hash)
@@ -467,47 +359,25 @@ impl StateStore for PostgresStore {
         Ok(())
     }
 
-    async fn revoke_api_token(&self, id: Uuid, user_id: Uuid) -> Result<bool> {
-        let res = sqlx::query("DELETE FROM api_tokens WHERE id = $1 AND user_id = $2")
+    async fn revoke_api_token(&self, id: Uuid, subject: &str) -> Result<bool> {
+        let res = sqlx::query("DELETE FROM api_tokens WHERE id = $1 AND subject = $2")
             .bind(id)
-            .bind(user_id)
+            .bind(subject)
             .execute(&self.pool)
             .await?;
         Ok(res.rows_affected() > 0)
     }
 
-    async fn verify_api_token_hash(&self, token_hash: &str) -> Result<Option<UserRecord>> {
+    async fn verify_api_token_hash(&self, token_hash: &str) -> Result<Option<ApiTokenRecord>> {
         let row = sqlx::query(
             "UPDATE api_tokens SET last_used_at = NOW()
              WHERE token_hash = $1
-             RETURNING user_id",
+             RETURNING id, subject, username, display_name, groups, name, token_prefix, last_used_at, created_at",
         )
         .bind(token_hash)
         .fetch_optional(&self.pool)
         .await?;
-
-        let Some(r) = row else {
-            return Ok(None);
-        };
-        let user_id: Uuid = r.get("user_id");
-        let user_row = sqlx::query(
-            "SELECT id, username, display_name, email, password_hash, role, oidc_subject, created_at
-             FROM users WHERE id = $1",
-        )
-        .bind(user_id)
-        .fetch_optional(&self.pool)
-        .await?;
-
-        Ok(user_row.map(|u| UserRecord {
-            id: u.get("id"),
-            username: u.get("username"),
-            display_name: u.get("display_name"),
-            email: u.get("email"),
-            password_hash: u.get("password_hash"),
-            role: u.get("role"),
-            oidc_subject: u.get("oidc_subject"),
-            created_at: u.get("created_at"),
-        }))
+        Ok(row.as_ref().map(token_from_row))
     }
 
     async fn prune_old_history(&self, older_than: DateTime<Utc>) -> Result<u64> {
@@ -516,5 +386,19 @@ impl StateStore for PostgresStore {
             .execute(&self.pool)
             .await?;
         Ok(res.rows_affected())
+    }
+}
+
+fn token_from_row(r: &sqlx::postgres::PgRow) -> ApiTokenRecord {
+    ApiTokenRecord {
+        id: r.get("id"),
+        subject: r.get("subject"),
+        username: r.get("username"),
+        display_name: r.get("display_name"),
+        groups: r.get("groups"),
+        name: r.get("name"),
+        token_prefix: r.get("token_prefix"),
+        last_used_at: r.get("last_used_at"),
+        created_at: r.get("created_at"),
     }
 }

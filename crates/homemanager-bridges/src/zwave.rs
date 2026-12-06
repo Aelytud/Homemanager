@@ -164,7 +164,7 @@ impl ZwaveBridge {
                 if let Some(ev) = msg.get("event")
                     && ev.get("source").and_then(|v| v.as_str()) == Some("node")
                 {
-                    let node_id = ev.get("nodeId").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let node_id = ev.get("nodeId").and_then(Value::as_u64).unwrap_or(0);
                     if ev.get("event").and_then(|v| v.as_str()) == Some("value updated")
                         && let Some(args) = ev.get("args")
                     {
@@ -177,7 +177,7 @@ impl ZwaveBridge {
     }
 
     async fn ingest_node(&self, ctx: &BridgeContext, node: &Value) {
-        let Some(node_id) = node.get("nodeId").and_then(|v| v.as_u64()) else {
+        let Some(node_id) = node.get("nodeId").and_then(Value::as_u64) else {
             return;
         };
         if node_id <= 1 {
@@ -249,10 +249,10 @@ impl ZwaveBridge {
     async fn apply_value_updated(&self, ctx: &BridgeContext, node_id: u64, args: &Value) {
         let cc = args
             .get("commandClass")
-            .and_then(|v| v.as_u64())
+            .and_then(Value::as_u64)
             .unwrap_or(0);
         if cc == 37
-            && let Some(on) = args.get("newValue").and_then(|v| v.as_bool())
+            && let Some(on) = args.get("newValue").and_then(Value::as_bool)
         {
             let id = format!("switch.zwave_{node_id}");
             let _ = ctx

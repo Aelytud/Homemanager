@@ -1,6 +1,7 @@
 pub mod automation;
 pub mod bus;
 pub mod config;
+pub mod home;
 pub mod model;
 pub mod registry;
 
@@ -15,7 +16,7 @@ mod tests {
 
     use crate::automation::{AutomationEngine, CommandExecutor};
     use crate::bus::EventBus;
-    use crate::config::{ConfigStore, LoadedConfigBundle};
+    use crate::home::{HomeBundle, HomeStore};
     use crate::model::{
         ActionDef, Area, AutomationDef, ConditionDef, Domain, Entity, EntityCommand, Protocol,
         SceneDef, SceneEntityTarget, TriggerDef,
@@ -57,28 +58,14 @@ automations:
         level: info
         message: ok
 "#;
-        assert!(ConfigStore::validate_yaml("automations", valid_auto).is_ok());
-        assert!(ConfigStore::validate_yaml("automations", "not: [valid").is_err());
+        assert!(HomeStore::validate_yaml("automations", valid_auto).is_ok());
+        assert!(HomeStore::validate_yaml("automations", "not: [valid").is_err());
     }
 
     #[tokio::test]
     async fn automation_triggers_when_condition_matches() {
         let bus = EventBus::new(64);
-        let bundle = LoadedConfigBundle {
-            main: serde_yaml_ng::from_str(
-                r#"
-instance:
-  name: homemanager
-server:
-  host: 127.0.0.1
-  port: 8123
-storage:
-  mode: memory
-auth: {}
-bridges: {}
-"#,
-            )
-            .unwrap(),
+        let bundle = HomeBundle {
             areas: vec![Area {
                 id: "living".into(),
                 name: "Living".into(),
@@ -193,7 +180,7 @@ bridges: {}
 
     #[test]
     fn parses_event_trigger_match_field_and_redacts_secrets() {
-        let yaml = r#"
+        let yaml = r"
 automations:
   - id: auto_night_standby
     name: Night standby
@@ -206,8 +193,8 @@ automations:
       - type: log
         level: info
         message: checked
-"#;
-        let parsed: crate::config::AutomationsFile = serde_yaml_ng::from_str(yaml).unwrap();
+";
+        let parsed: crate::home::AutomationsFile = serde_yaml_ng::from_str(yaml).unwrap();
         assert_eq!(parsed.automations.len(), 1);
         match &parsed.automations[0].triggers[0] {
             TriggerDef::Event {
@@ -219,35 +206,5 @@ automations:
             }
             other => panic!("unexpected trigger: {other:?}"),
         }
-
-        let cfg: crate::config::HomemanagerConfig = serde_yaml_ng::from_str(
-            r#"
-instance:
-  name: homemanager
-server: {}
-storage: {}
-auth:
-  bootstrap_admin_password: super-secret-password
-  jwt_secret: super-secret-jwt
-bridges: {}
-"#,
-        )
-        .unwrap();
-        let redacted = cfg.redacted();
-        assert_eq!(
-            redacted.auth.bootstrap_admin_password,
-            crate::config::REDACTED_SECRET
-        );
-        assert_eq!(redacted.auth.jwt_secret, crate::config::REDACTED_SECRET);
-
-        let mut incoming = redacted.clone();
-        incoming.instance.subtitle = "updated".into();
-        cfg.merge_redacted(&mut incoming);
-        assert_eq!(
-            incoming.auth.bootstrap_admin_password,
-            "super-secret-password"
-        );
-        assert_eq!(incoming.auth.jwt_secret, "super-secret-jwt");
-        assert_eq!(incoming.instance.subtitle, "updated");
     }
 }

@@ -14,22 +14,24 @@ import type {
 export type Protocol = 'matter' | 'zigbee' | 'zwave' | 'esphome' | 'mqtt' | 'virtual';
 export type DeviceStatus = 'online' | 'degraded' | 'offline' | 'pairing';
 
-export interface HomemanagerUser {
-  id: string;
-  username: string;
-  display_name: string;
-  email?: string | null;
-  role: string;
+/** `GET /api/v1/instance` */
+export interface InstanceInfo {
+  name: string;
+  subtitle: string;
+  storage: string;
 }
 
 export interface ApiTokenItem {
   id: string;
+  username: string;
   name: string;
-  token_prefix: string;
-  last_used_at?: string | null;
-  created_at: string;
+  tokenPrefix: string;
+  lastUsedAt?: string | null;
+  createdAt: string;
 }
 
+// Areas, automations and scenes are returned in the format of their YAML files (snake_case
+// keys such as `entity_id`); everything else is camelCase API JSON.
 export interface AreaItem {
   id: string;
   name: string;
@@ -40,34 +42,34 @@ export interface AreaItem {
 export interface DeviceItem {
   id: string;
   name: string;
-  area_id?: string | null;
+  areaId?: string | null;
   protocol: Protocol;
-  bridge_id: string;
+  bridgeId: string;
   manufacturer: string;
   model: string;
-  sw_version: string;
-  ieee_or_node_id: string;
+  swVersion: string;
+  ieeeOrNodeId: string;
   status: DeviceStatus;
   lqi?: number | null;
-  battery_pct?: number | null;
-  last_seen: string;
+  batteryPct?: number | null;
+  lastSeen: string;
 }
 
 export interface EntityItem {
   id: string;
-  device_id: string;
-  area_id?: string | null;
-  bridge_id: string;
+  deviceId: string;
+  areaId?: string | null;
+  bridgeId: string;
   protocol: Protocol;
   name: string;
   domain: string;
   state: string;
-  numeric_value?: number | null;
+  numericValue?: number | null;
   unit?: string | null;
   attributes: Record<string, unknown>;
   capabilities: string[];
-  last_changed: string;
-  last_updated: string;
+  lastChanged: string;
+  lastUpdated: string;
 }
 
 export interface BridgeItem {
@@ -79,10 +81,10 @@ export interface BridgeItem {
   enabled: boolean;
   status: DeviceStatus;
   version: string;
-  device_count: number;
-  entity_count: number;
+  deviceCount: number;
+  entityCount: number;
   detail: string;
-  last_updated: string;
+  lastUpdated: string;
 }
 
 export interface AutomationItem {
@@ -97,12 +99,12 @@ export interface AutomationItem {
 
 export interface AutomationRunItem {
   id: string;
-  automation_id: string;
-  automation_name: string;
-  trigger_source: string;
+  automationId: string;
+  automationName: string;
+  triggerSource: string;
   status: string;
   detail: string;
-  executed_at: string;
+  executedAt: string;
 }
 
 export interface SceneItem {
@@ -135,22 +137,22 @@ export interface OverviewResponse {
     devices: number;
     entities: number;
     degraded: number;
-    active_lights: number;
+    activeLights: number;
     automations: number;
     scenes: number;
     storage: string;
   };
   telemetry: {
     labels: string[];
-    current_w: number[];
-    yesterday_w: number[];
-    hourly_kwh: BarDatum[];
-    by_area: BarListItem[];
-    current_power_w: number;
-    energy_today_kwh: number;
-    energy_delta_pct: number;
+    currentW: number[];
+    yesterdayW: number[];
+    hourlyKwh: BarDatum[];
+    byArea: BarListItem[];
+    currentPowerW: number;
+    energyTodayKwh: number;
+    energyDeltaPct: number;
   };
-  key_metrics: MetricItem[];
+  keyMetrics: MetricItem[];
   uptime: Array<{ id: string; label: string; percent: string; days: UptimeDay[] }>;
   timeline: TimelineEntry[];
 }
@@ -161,13 +163,13 @@ export interface RawTopoNode {
   x: number;
   y: number;
   kind: string;
-  kind_label: string;
+  kindLabel: string;
   addr: string;
   facts: string;
   status?: { tone?: Tone; label: string } | null;
   meters: Array<{ label: string; value: number }>;
   protocol: Protocol;
-  area_id?: string | null;
+  areaId?: string | null;
 }
 
 export interface RawTopoLink {

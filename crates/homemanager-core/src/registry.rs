@@ -7,7 +7,7 @@ use serde_json::Value;
 use tokio::sync::RwLock;
 
 use crate::bus::EventBus;
-use crate::config::LoadedConfigBundle;
+use crate::home::HomeBundle;
 use crate::model::{
     Area, AutomationDef, AutomationRun, BridgeInfo, Device, Entity, HomemanagerEvent, LogEntry,
     SceneDef, TimelineItem, TopologyGraph,
@@ -32,7 +32,7 @@ pub struct StateRegistry {
 }
 
 impl StateRegistry {
-    pub fn new(bus: EventBus, bundle: LoadedConfigBundle) -> Arc<Self> {
+    pub fn new(bus: EventBus, bundle: HomeBundle) -> Arc<Self> {
         let mut areas = BTreeMap::new();
         for area in bundle.areas {
             areas.insert(area.id.clone(), area);
@@ -58,7 +58,7 @@ impl StateRegistry {
         &self.bus
     }
 
-    pub async fn apply_config_bundle(&self, bundle: LoadedConfigBundle) {
+    pub async fn apply_home(&self, bundle: HomeBundle) {
         {
             let mut areas = self.areas.write().await;
             areas.clear();
@@ -125,7 +125,7 @@ impl StateRegistry {
             if prev != state {
                 entry.last_changed = now;
             }
-            entry.state = state.clone();
+            entry.state.clone_from(&state);
             if numeric_value.is_some() {
                 entry.numeric_value = numeric_value;
             }

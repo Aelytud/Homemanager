@@ -1,4 +1,5 @@
-import { apiFetch, authApi } from '../api/homemanager.js';
+import { api } from '../api/client.js';
+import { session } from './session.svelte.js';
 import type {
   AreaItem,
   AutomationItem,
@@ -6,15 +7,12 @@ import type {
   BridgeItem,
   DeviceItem,
   EntityItem,
-  HomemanagerUser,
   LogLineItem,
   OverviewResponse,
   SceneItem,
   TopologyGraph
 } from '../types/homemanager.js';
 
-let user = $state<HomemanagerUser | null>(null);
-let checked = $state(false);
 let areas = $state<AreaItem[]>([]);
 let devices = $state<DeviceItem[]>([]);
 let entities = $state<EntityItem[]>([]);
@@ -30,46 +28,18 @@ let wsConnected = $state(false);
 let socket: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
-export async function fetchMe(): Promise<HomemanagerUser | null> {
-  try {
-    const res = await authApi.getMe();
-    user = res.user;
-  } catch {
-    user = null;
-  } finally {
-    checked = true;
-  }
-  return user;
-}
-
-export async function loginUser(username: string, password: string): Promise<HomemanagerUser> {
-  const res = await authApi.login(username, password);
-  user = res.user;
-  checked = true;
-  return res.user;
-}
-
-export async function logoutUser(): Promise<void> {
-  disconnectWs();
-  try {
-    await authApi.logout();
-  } finally {
-    user = null;
-  }
-}
-
 export async function refreshAll(range = '24h'): Promise<void> {
   const [a, d, e, b, au, r, sc, lg, ov, tp] = await Promise.all([
-    apiFetch<{ areas: AreaItem[] }>('/api/v1/areas'),
-    apiFetch<{ devices: DeviceItem[] }>('/api/v1/devices'),
-    apiFetch<{ entities: EntityItem[] }>('/api/v1/entities'),
-    apiFetch<{ bridges: BridgeItem[] }>('/api/v1/bridges'),
-    apiFetch<{ automations: AutomationItem[] }>('/api/v1/automations'),
-    apiFetch<{ runs: AutomationRunItem[] }>('/api/v1/automations/runs'),
-    apiFetch<{ scenes: SceneItem[] }>('/api/v1/scenes'),
-    apiFetch<{ lines: LogLineItem[] }>('/api/v1/logs'),
-    apiFetch<OverviewResponse>(`/api/v1/overview?range=${encodeURIComponent(range)}`),
-    apiFetch<{ topology: TopologyGraph }>('/api/v1/topology')
+    api.get<{ areas: AreaItem[] }>('/areas'),
+    api.get<{ devices: DeviceItem[] }>('/devices'),
+    api.get<{ entities: EntityItem[] }>('/entities'),
+    api.get<{ bridges: BridgeItem[] }>('/bridges'),
+    api.get<{ automations: AutomationItem[] }>('/automations'),
+    api.get<{ runs: AutomationRunItem[] }>('/automations/runs'),
+    api.get<{ scenes: SceneItem[] }>('/scenes'),
+    api.get<{ lines: LogLineItem[] }>('/logs'),
+    api.get<OverviewResponse>(`/overview?range=${encodeURIComponent(range)}`),
+    api.get<{ topology: TopologyGraph }>('/topology')
   ]);
   areas = a.areas;
   devices = d.devices;
@@ -84,9 +54,7 @@ export async function refreshAll(range = '24h'): Promise<void> {
 }
 
 export async function refreshOverview(range = '24h'): Promise<void> {
-  overview = await apiFetch<OverviewResponse>(
-    `/api/v1/overview?range=${encodeURIComponent(range)}`
-  );
+  overview = await api.get<OverviewResponse>(`/overview?range=${encodeURIComponent(range)}`);
 }
 
 export async function sendCommand(
@@ -94,12 +62,9 @@ export async function sendCommand(
   action: string,
   params: Record<string, unknown> = {}
 ): Promise<EntityItem> {
-  const res = await apiFetch<{ entity: EntityItem }>(
-    `/api/v1/entities/${encodeURIComponent(entityId)}/command`,
-    {
-      method: 'POST',
-      body: JSON.stringify({ action, params })
-    }
+  const res = await api.post<{ entity: EntityItem }>(
+    `/entities/${encodeURIComponent(entityId)}/command`,
+    { action, params }
   );
   const idx = entities.findIndex((e) => e.id === res.entity.id);
   if (idx >= 0) {
@@ -109,20 +74,15 @@ export async function sendCommand(
 }
 
 export async function activateScene(sceneId: string): Promise<void> {
-  await apiFetch<void>(`/api/v1/scenes/${encodeURIComponent(sceneId)}/activate`, {
-    method: 'POST'
-  });
-  const res = await apiFetch<{ entities: EntityItem[] }>('/api/v1/entities');
+  await api.post(`/scenes/${encodeURIComponent(sceneId)}/activate`);
+  const res = await api.get<{ entities: EntityItem[] }>('/entities');
   entities = res.entities;
 }
 
 export async function toggleAutomation(id: string, enabled: boolean): Promise<void> {
-  const res = await apiFetch<{ automation: AutomationItem }>(
-    `/api/v1/automations/${encodeURIComponent(id)}/toggle`,
-    {
-      method: 'POST',
-      body: JSON.stringify({ enabled })
-    }
+  const res = await api.post<{ automation: AutomationItem }>(
+    `/automations/${encodeURIComponent(id)}/toggle`,
+    { enabled }
   );
   const idx = automations.findIndex((a) => a.id === id);
   if (idx >= 0) {
@@ -131,25 +91,27 @@ export async function toggleAutomation(id: string, enabled: boolean): Promise<vo
 }
 
 export async function triggerAutomation(id: string): Promise<AutomationRunItem> {
-  const res = await apiFetch<{ run: AutomationRunItem }>(
-    `/api/v1/automations/${encodeURIComponent(id)}/trigger`,
-    { method: 'POST' }
+  const res = await api.post<{ run: AutomationRunItem }>(
+    `/automations/${encodeURIComponent(id)}/trigger`
   );
   runs = [res.run, ...runs].slice(0, 50);
   return res.run;
+}
+
+export interface PairingResult {
+  bridgeId: string;
+  started: boolean;
+  message: string;
 }
 
 export async function startPairing(
   bridgeId: string,
   code?: string,
   durationSec?: number
-): Promise<{ pairing: { bridge_id: string; started: boolean; message: string } }> {
-  return await apiFetch<{ pairing: { bridge_id: string; started: boolean; message: string } }>(
-    `/api/v1/bridges/${encodeURIComponent(bridgeId)}/pair`,
-    {
-      method: 'POST',
-      body: JSON.stringify({ code: code || null, duration_sec: durationSec || 120 })
-    }
+): Promise<{ pairing: PairingResult }> {
+  return await api.post<{ pairing: PairingResult }>(
+    `/bridges/${encodeURIComponent(bridgeId)}/pair`,
+    { code: code || null, durationSec: durationSec || 120 }
   );
 }
 
@@ -165,16 +127,17 @@ export function disconnectWs(): void {
 
 export function connectWs(): void {
   if (typeof window === 'undefined' || socket) return;
-  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const wsUrl = `${proto}//${location.host}/api/v1/ws`;
-  const ws = new WebSocket(wsUrl);
+  // Same origin: the session cookie authenticates the upgrade.
+  const url = new URL(api.url('/ws'), location.href);
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(url);
   ws.onopen = () => {
     wsConnected = true;
   };
   ws.onclose = () => {
     wsConnected = false;
     socket = null;
-    if (!reconnectTimer && user) {
+    if (!reconnectTimer && session.user) {
       reconnectTimer = setTimeout(() => {
         reconnectTimer = null;
         connectWs();
@@ -197,12 +160,12 @@ export function connectWs(): void {
         } else {
           entities = [...entities, msg.entity];
         }
-        if (msg.entity.id === 'sensor.home_power' && overview && msg.entity.numeric_value != null) {
+        if (msg.entity.id === 'sensor.home_power' && overview && msg.entity.numericValue != null) {
           overview = {
             ...overview,
             telemetry: {
               ...overview.telemetry,
-              current_power_w: msg.entity.numeric_value
+              currentPowerW: msg.entity.numericValue
             }
           };
         }
@@ -225,12 +188,6 @@ export function connectWs(): void {
   socket = ws;
 }
 
-export function getUser(): HomemanagerUser | null {
-  return user;
-}
-export function isAuthChecked(): boolean {
-  return checked;
-}
 export function getAreas(): AreaItem[] {
   return areas;
 }

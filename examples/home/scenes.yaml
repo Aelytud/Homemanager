@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=../../docs/home.schema.json
 scenes:
   - id: evening_warm
     name: Evening warm

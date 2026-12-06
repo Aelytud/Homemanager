@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use homemanager_core::model::{
     ApiTokenRecord, Area, AreaBar, AutomationRun, Device, Entity, HistoryPoint, HistoryRange,
-    HourlyBar, PowerTelemetry, UserRecord,
+    HourlyBar, PowerTelemetry,
 };
 
 use crate::StateStore;
@@ -18,7 +18,6 @@ pub struct MemoryStore {
     devices: RwLock<BTreeMap<String, Device>>,
     entities: RwLock<BTreeMap<String, Entity>>,
     automation_runs: RwLock<Vec<AutomationRun>>,
-    users: RwLock<BTreeMap<String, UserRecord>>,
     api_tokens: RwLock<Vec<(ApiTokenRecord, String)>>,
 }
 
@@ -30,7 +29,6 @@ impl MemoryStore {
             devices: RwLock::new(BTreeMap::new()),
             entities: RwLock::new(BTreeMap::new()),
             automation_runs: RwLock::new(Vec::new()),
-            users: RwLock::new(BTreeMap::new()),
             api_tokens: RwLock::new(Vec::new()),
         }
     }
@@ -52,7 +50,7 @@ impl MemoryStore {
             pts.push(HistoryPoint {
                 recorded_at: t,
                 entity_id: "sensor.home_power".to_string(),
-                state: format!("{:.0}", total_w),
+                state: format!("{total_w:.0}"),
                 numeric_value: Some((total_w * 10.0).round() / 10.0),
                 attributes: json!({"unit": "W"}),
             });
@@ -155,7 +153,7 @@ impl StateStore for MemoryStore {
 
         let mut hourly_kwh = Vec::with_capacity(24);
         for h in 0..24 {
-            let base = 0.28 + 0.24 * (((h as f64) - 8.0) / 4.2).sin().abs();
+            let base = 0.28 + 0.24 * ((f64::from(h) - 8.0) / 4.2).sin().abs();
             hourly_kwh.push(HourlyBar {
                 label: if h % 6 == 0 {
                     format!("{h:02}")
@@ -258,41 +256,17 @@ impl StateStore for MemoryStore {
         Ok(runs.iter().take(limit).cloned().collect())
     }
 
-    async fn count_users(&self) -> anyhow::Result<i64> {
-        Ok(self.users.read().await.len() as i64)
-    }
-
-    async fn get_user_by_username(&self, username: &str) -> anyhow::Result<Option<UserRecord>> {
-        Ok(self.users.read().await.get(username).cloned())
-    }
-
-    async fn get_user_by_oidc_subject(&self, sub: &str) -> anyhow::Result<Option<UserRecord>> {
-        Ok(self
-            .users
-            .read()
-            .await
-            .values()
-            .find(|u| u.oidc_subject.as_deref() == Some(sub))
-            .cloned())
-    }
-
-    async fn upsert_user(&self, user: &UserRecord) -> anyhow::Result<()> {
-        self.users
-            .write()
-            .await
-            .insert(user.username.clone(), user.clone());
-        Ok(())
-    }
-
-    async fn list_api_tokens(&self, user_id: Uuid) -> anyhow::Result<Vec<ApiTokenRecord>> {
-        Ok(self
+    async fn list_api_tokens(&self, subject: &str) -> anyhow::Result<Vec<ApiTokenRecord>> {
+        let mut out: Vec<ApiTokenRecord> = self
             .api_tokens
             .read()
             .await
             .iter()
-            .filter(|(rec, _)| rec.user_id == user_id)
+            .filter(|(rec, _)| rec.subject == subject)
             .map(|(rec, _)| rec.clone())
-            .collect())
+            .collect();
+        out.sort_by_key(|t| std::cmp::Reverse(t.created_at));
+        Ok(out)
     }
 
     async fn create_api_token(
@@ -307,30 +281,25 @@ impl StateStore for MemoryStore {
         Ok(())
     }
 
-    async fn revoke_api_token(&self, id: Uuid, user_id: Uuid) -> anyhow::Result<bool> {
+    async fn revoke_api_token(&self, id: Uuid, subject: &str) -> anyhow::Result<bool> {
         let mut tokens = self.api_tokens.write().await;
         let before = tokens.len();
-        tokens.retain(|(rec, _)| !(rec.id == id && rec.user_id == user_id));
+        tokens.retain(|(rec, _)| !(rec.id == id && rec.subject == subject));
         Ok(tokens.len() != before)
     }
 
-    async fn verify_api_token_hash(&self, token_hash: &str) -> anyhow::Result<Option<UserRecord>> {
-        let user_id = {
-            let mut tokens = self.api_tokens.write().await;
-            let found = tokens.iter_mut().find(|(_, hash)| hash == token_hash);
-            match found {
-                Some((rec, _)) => {
-                    rec.last_used_at = Some(Utc::now());
-                    Some(rec.user_id)
-                }
-                None => None,
-            }
-        };
-        let Some(uid) = user_id else {
-            return Ok(None);
-        };
-        let users = self.users.read().await;
-        Ok(users.values().find(|u| u.id == uid).cloned())
+    async fn verify_api_token_hash(
+        &self,
+        token_hash: &str,
+    ) -> anyhow::Result<Option<ApiTokenRecord>> {
+        let mut tokens = self.api_tokens.write().await;
+        Ok(tokens
+            .iter_mut()
+            .find(|(_, hash)| hash == token_hash)
+            .map(|(rec, _)| {
+                rec.last_used_at = Some(Utc::now());
+                rec.clone()
+            }))
     }
 
     async fn prune_old_history(&self, _older_than: DateTime<Utc>) -> anyhow::Result<u64> {

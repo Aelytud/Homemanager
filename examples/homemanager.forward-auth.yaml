@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../docs/homemanager.schema.json
+# Behind the Authentik proxy outpost (forward auth), plus a local break-glass account.
+# Secrets (environment): HOMEMANAGER_DATABASE__URL, HOMEMANAGER_AUTH__SESSION__SECRET,
+#   optional HOMEMANAGER_AUTH__FORWARD_AUTH__SHARED_SECRET
+
+server:
+  public_url: "https://home.example.com"
+  trusted_proxies: ["10.42.0.0/16"]
+
+auth:
+  roles:
+    admin: ["homemanager-admins", "admins"]
+  forward_auth:
+    enabled: true
+    trusted_proxies: ["10.42.0.0/16"]
+  local:
+    enabled: true
+    users:
+      # printf '%s' 'change-me-please' | homemanager hash-password   (replace it!)
+      - username: admin
+        password_hash: "$argon2id$v=19$m=19456,t=2,p=1$9k7FjSw1ZznFhAGhwJ63hQ$45YjhUIHs65zRU/iFRt1Ys4i6IWoxsxuy9XDytYtQnA"
+        groups: [admins]
+
+home:
+  dir: /var/lib/homemanager/home
+
+bridges:
+  matter:
+    enabled: true
+    ws_url: ws://matter-server:5580/ws
+  simulator:
+    enabled: false

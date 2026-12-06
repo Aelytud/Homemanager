@@ -1,48 +1,62 @@
 # Homemanager
 
-A lightweight, Kubernetes-ready smart-home control plane built with **Rust** (`axum` + `tokio`), **SvelteKit 2** (`@aelytud/kronos-ui`), declarative **YAML**, and **PostgreSQL + TimescaleDB**.
+Self-hosted smart-home control plane: Matter, Zigbee (Zigbee2MQTT), Z-Wave and ESPHome bridges,
+YAML automations and scenes, live telemetry with TimescaleDB, and a web console with mesh
+topology and a YAML editor.
 
 ## Architecture
 
-| Layer | Component | Responsibility |
-| --- | --- | --- |
-| **Core & Runtime** | `crates/homemanager-core` | Typed state registry, in-memory `EventBus`, YAML hot-reload (`notify`), JSON Schema & secret redaction, reactive `AutomationEngine` |
-| **Persistence & Telemetry** | `crates/homemanager-db` | `StateStore` trait with `MemoryStore` fallback and `PostgresStore` (TimescaleDB hypertables + continuous aggregates) |
-| **Protocol Bridges** | `crates/homemanager-bridges` | Clients for `python-matter-server`, `Zigbee2MQTT` + HA Discovery, `Z-Wave JS UI` (*experimental*), `ESPHome` (*experimental*), and `simulator` |
-| **API & CLI** | `crates/homemanager-server` | Single `homemanager` binary (`serve`, `validate-config`, `schema`), REST + WebSocket (`/api/v1/ws`), `/healthz`, `/readyz`, `/metrics`, fail-closed Trusted Proxy & PKCE OIDC |
-| **Web Console** | `web/` | SvelteKit 2 + Svelte 5 static SPA using `@aelytud/kronos-ui` (6 themes, `⌘K` command menu, shortcut help, live telemetry, mesh topology & YAML editor) |
+Built on the [Kronos platform](https://github.com/Aelytud/KronosUI/tree/main/docs/platform):
+Rust (axum, tokio, sqlx) with the shared `kronos-*` crates for HTTP, auth (Authentik OIDC,
+Authentik proxy outpost, local accounts, API tokens), config and telemetry; SvelteKit SPA with
+`@aelytud/kronos-ui`. Details in [docs/architecture.md](docs/architecture.md).
 
-## Official Protocol Integrations
-
-- **Matter / Thread** *(supported)*: Connects to `python-matter-server` over WebSocket RPC.
-- **Zigbee & MQTT** *(supported)*: Connects to `Zigbee2MQTT` + `Mosquitto`, parsing `bridge/devices` exposes, `permit_join`, and Home Assistant MQTT Discovery topics.
-- **Z-Wave** *(experimental / partial)*: Basic WebSocket integration targeting `zwavejs/zwave-js-ui` (switch command class & value events).
-- **ESPHome** *(experimental / partial)*: Minimal plaintext Native API frame client (basic handshake and entity discovery; Noise encryption not yet implemented).
-
-## Quick Start
-
-```bash
-# Start backend (uses MemoryStore + SimulatorBridge when DATABASE_URL is unset)
-cargo run --bin homemanager -- serve --config-dir ./config
-
-# Validate YAML bundle or export JSON Schema
-cargo run --bin homemanager -- validate-config --config-dir ./config
-cargo run --bin homemanager -- schema --output docs/homemanager.schema.json
-
-# Start SvelteKit 2 frontend (proxies /api -> 127.0.0.1:8123)
-cd web && npm install && npm run dev
+```text
+crates/homemanager-core      config, model, home files, registry, automation engine
+crates/homemanager-db        state store: memory or PostgreSQL/TimescaleDB
+crates/homemanager-bridges   Matter, Zigbee2MQTT, Z-Wave JS, ESPHome, simulator
+crates/homemanager-server    /api/v1 (REST + WebSocket)
+crates/homemanager-cli       the `homemanager` binary
+migrations/                  PostgreSQL schema
+web/                         SvelteKit SPA
+deploy/charts/homemanager    Helm chart        deploy/compose   TimescaleDB, MQTT, Zigbee2MQTT, Matter
+examples/                    homemanager*.yaml, home/ (areas, automations, scenes)
 ```
 
-## Containers & Helm
+## Protocol support
 
-- Root `Dockerfile` builds the distroless `homemanager` binary; `web/Dockerfile` builds the static SPA container served by `nginx-unprivileged`.
-- Production Kubernetes manifests live in [`deploy/charts/homemanager`](deploy/charts/homemanager), supporting Ingress, Gateway API `HTTPRoute`, `NetworkPolicy`, and Prometheus `ServiceMonitor`.
-- Local Docker Compose stack lives in [`deploy/docker-compose.yml`](deploy/docker-compose.yml).
+- **Matter / Thread** (supported): `python-matter-server` over WebSocket.
+- **Zigbee & MQTT** (supported): Zigbee2MQTT + Mosquitto, Home Assistant MQTT discovery.
+- **Z-Wave** (experimental): Z-Wave JS UI WebSocket, switch command class and value events.
+- **ESPHome** (experimental): plaintext native API (Noise encryption not implemented yet).
+
+## Quick start
+
+```bash
+cargo run --bin homemanager -- serve --config examples/homemanager.dev.yaml   # simulator, memory store
+(cd web && npm install && npm run dev)                                        # http://localhost:5173
+```
+
+See [docs/development.md](docs/development.md).
+
+## Configuration
+
+`homemanager.yaml` (snake_case, schema in [docs/homemanager.schema.json](docs/homemanager.schema.json))
+plus the home files in `home.dir` ([docs/home.schema.json](docs/home.schema.json)); secrets via
+`HOMEMANAGER_<SECTION>__<KEY>` environment variables. See [docs/configuration.md](docs/configuration.md).
+
+## Deployment
+
+Helm chart `oci://ghcr.io/aelytud/charts/homemanager`; images `ghcr.io/aelytud/homemanager` and
+`ghcr.io/aelytud/homemanager-web`. See [docs/deployment.md](docs/deployment.md).
 
 ## Documentation
 
-- [Architecture](docs/architecture.md)
-- [Local Development](docs/local-dev.md)
-- [Configuration Reference](docs/config-reference.md)
-- [Authentik SSO Setup](docs/authentik-setup.md)
-- [YAML JSON Schema](docs/homemanager.schema.json)
+- [Architecture](docs/architecture.md) – components, storage, auth, HTTP API
+- [Configuration](docs/configuration.md) – `homemanager.yaml`, home files, secrets, migration from the old format
+- [Deployment](docs/deployment.md) – Helm, database, device infrastructure, Authentik
+- [Development](docs/development.md) – local setup, checks
+
+## License
+
+Apache-2.0

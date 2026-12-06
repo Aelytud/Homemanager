@@ -34,7 +34,7 @@
     return [
       { value: s.devices, label: 'devices' },
       { value: s.entities, label: 'entities' },
-      { value: s.active_lights, label: 'lights on' },
+      { value: s.activeLights, label: 'lights on' },
       {
         value: s.degraded,
         label: 'degraded',
@@ -47,8 +47,8 @@
     const t = overview?.telemetry;
     if (!t) return [];
     return [
-      { name: 'Power draw', data: t.current_w },
-      { name: 'Yesterday', data: t.yesterday_w, muted: true }
+      { name: 'Power draw', data: t.currentW },
+      { name: 'Yesterday', data: t.yesterdayW, muted: true }
     ];
   });
 
@@ -90,7 +90,7 @@
   <div class="u-board" style="grid-template-columns: 2fr 1fr">
     <Panel
       title="Total power draw"
-      aside={`${Math.round(overview?.telemetry.current_power_w || 0)} W`}
+      aside={`${Math.round(overview?.telemetry.currentPowerW || 0)} W`}
     >
       <AreaChart
         label="Total power draw"
@@ -102,20 +102,20 @@
     </Panel>
 
     <Panel title="Key metrics">
-      <MetricList items={overview?.key_metrics || []} />
+      <MetricList items={overview?.keyMetrics || []} />
     </Panel>
 
     <Panel title="Energy by hour">
       <BarChart
         label="Energy by hour"
-        data={overview?.telemetry.hourly_kwh || []}
+        data={overview?.telemetry.hourlyKwh || []}
         series="Consumption"
         unit="kWh"
       />
     </Panel>
 
     <Panel title="Power by area">
-      <BarList items={overview?.telemetry.by_area || []} />
+      <BarList items={overview?.telemetry.byArea || []} />
     </Panel>
 
     <Panel title="Bridge availability, 60 days">

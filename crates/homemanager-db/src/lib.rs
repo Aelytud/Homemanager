@@ -1,13 +1,15 @@
 pub mod memory;
 pub mod postgres;
+mod tokens;
+
+pub use tokens::StoreTokenVerifier;
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use homemanager_core::model::{
-    ApiTokenRecord, Area, AutomationRun, Device, Entity, HistoryPoint, HistoryRange,
-    PowerTelemetry, UserRecord,
+    ApiTokenRecord, Area, AutomationRun, Device, Entity, HistoryPoint, HistoryRange, PowerTelemetry,
 };
 
 #[async_trait::async_trait]
@@ -31,15 +33,13 @@ pub trait StateStore: Send + Sync {
     async fn record_automation_run(&self, run: &AutomationRun) -> Result<()>;
     async fn list_automation_runs(&self, limit: usize) -> Result<Vec<AutomationRun>>;
 
-    async fn count_users(&self) -> Result<i64>;
-    async fn get_user_by_username(&self, username: &str) -> Result<Option<UserRecord>>;
-    async fn get_user_by_oidc_subject(&self, sub: &str) -> Result<Option<UserRecord>>;
-    async fn upsert_user(&self, user: &UserRecord) -> Result<()>;
-
-    async fn list_api_tokens(&self, user_id: Uuid) -> Result<Vec<ApiTokenRecord>>;
+    /// Tokens of the principal `subject`, newest first.
+    async fn list_api_tokens(&self, subject: &str) -> Result<Vec<ApiTokenRecord>>;
     async fn create_api_token(&self, record: &ApiTokenRecord, token_hash: &str) -> Result<()>;
-    async fn revoke_api_token(&self, id: Uuid, user_id: Uuid) -> Result<bool>;
-    async fn verify_api_token_hash(&self, token_hash: &str) -> Result<Option<UserRecord>>;
+    /// Deletes token `id` if it belongs to `subject`.
+    async fn revoke_api_token(&self, id: Uuid, subject: &str) -> Result<bool>;
+    /// Looks a token up by hash and records its use.
+    async fn verify_api_token_hash(&self, token_hash: &str) -> Result<Option<ApiTokenRecord>>;
 
     async fn prune_old_history(&self, older_than: DateTime<Utc>) -> Result<u64>;
 }
@@ -50,7 +50,7 @@ mod tests {
     use serde_json::json;
     use uuid::Uuid;
 
-    use homemanager_core::model::{ApiTokenRecord, HistoryPoint, HistoryRange, UserRecord};
+    use homemanager_core::model::{ApiTokenRecord, HistoryPoint, HistoryRange};
 
     use crate::StateStore;
     use crate::memory::MemoryStore;
@@ -62,7 +62,7 @@ mod tests {
             .query_power_series(HistoryRange::Hour24)
             .await
             .unwrap();
-        assert!(!telemetry.current_w.is_empty());
+        assert_ne!(telemetry.current_w, [] as [f64; 0]);
         assert_eq!(telemetry.hourly_kwh.len(), 24);
 
         store
@@ -81,29 +81,17 @@ mod tests {
             .unwrap();
         assert_eq!(pts.len(), 1);
 
-        let uid = Uuid::new_v4();
-        store
-            .upsert_user(&UserRecord {
-                id: uid,
-                username: "elia".into(),
-                display_name: "Elia".into(),
-                email: Some("elia@unyct.com".into()),
-                password_hash: None,
-                role: "admin".into(),
-                oidc_subject: None,
-                created_at: Utc::now(),
-            })
-            .await
-            .unwrap();
-
         let tok_id = Uuid::new_v4();
         store
             .create_api_token(
                 &ApiTokenRecord {
                     id: tok_id,
-                    user_id: uid,
+                    subject: "local:elia".into(),
+                    username: "elia".into(),
+                    display_name: None,
+                    groups: vec!["admins".into()],
                     name: "cli".into(),
-                    token_prefix: "hlc_1234".into(),
+                    token_prefix: "kt_1234".into(),
                     last_used_at: None,
                     created_at: Utc::now(),
                 },
@@ -114,7 +102,8 @@ mod tests {
 
         let found = store.verify_api_token_hash("deadbeef").await.unwrap();
         assert_eq!(found.unwrap().username, "elia");
-        assert!(store.revoke_api_token(tok_id, uid).await.unwrap());
+        assert!(!store.revoke_api_token(tok_id, "local:other").await.unwrap());
+        assert!(store.revoke_api_token(tok_id, "local:elia").await.unwrap());
         assert!(
             store
                 .verify_api_token_hash("deadbeef")

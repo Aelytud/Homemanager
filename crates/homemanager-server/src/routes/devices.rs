@@ -6,8 +6,9 @@ use serde_json::{Value, json};
 use homemanager_core::automation::CommandExecutor;
 use homemanager_core::model::{EntityCommand, HistoryRange};
 
-use crate::auth::AuthUser;
-use crate::error::ApiError;
+use kronos_auth::Principal;
+use kronos_http::ApiError;
+
 use crate::state::AppState;
 
 #[derive(Deserialize)]
@@ -27,23 +28,23 @@ fn default_range() -> String {
     "24h".to_string()
 }
 
-pub async fn list_areas(_user: AuthUser, State(state): State<AppState>) -> Json<Value> {
+pub async fn list_areas(_user: Principal, State(state): State<AppState>) -> Json<Value> {
     let areas = state.registry.list_areas().await;
     Json(json!({ "areas": areas }))
 }
 
-pub async fn list_devices(_user: AuthUser, State(state): State<AppState>) -> Json<Value> {
+pub async fn list_devices(_user: Principal, State(state): State<AppState>) -> Json<Value> {
     let devices = state.registry.list_devices().await;
     Json(json!({ "devices": devices }))
 }
 
-pub async fn list_entities(_user: AuthUser, State(state): State<AppState>) -> Json<Value> {
+pub async fn list_entities(_user: Principal, State(state): State<AppState>) -> Json<Value> {
     let entities = state.registry.list_entities().await;
     Json(json!({ "entities": entities }))
 }
 
 pub async fn command_entity(
-    _user: AuthUser,
+    _user: Principal,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<CommandBody>,
@@ -63,7 +64,7 @@ pub async fn command_entity(
 }
 
 pub async fn entity_history(
-    _user: AuthUser,
+    _user: Principal,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(q): Query<HistoryQuery>,
@@ -73,6 +74,6 @@ pub async fn entity_history(
         .store
         .query_history(&id, range)
         .await
-        .map_err(|e| ApiError::internal(e.to_string()))?;
-    Ok(Json(json!({ "entity_id": id, "points": points })))
+        .map_err(ApiError::internal)?;
+    Ok(Json(json!({ "entityId": id, "points": points })))
 }

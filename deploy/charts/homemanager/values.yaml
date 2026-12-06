@@ -1,139 +1,127 @@
+# Homemanager Helm values. Structure is identical across Kronos apps (KronosUI/docs/platform/delivery.md).
+
 nameOverride: ""
 fullnameOverride: ""
 
-images:
-  backend:
-    repository: ghcr.io/aelytud/homemanager
-    tag: ""
-    pullPolicy: IfNotPresent
-  web:
-    repository: ghcr.io/aelytud/homemanager-web
-    tag: ""
-    pullPolicy: IfNotPresent
-  imagePullSecrets: []
+image:
+  repository: ghcr.io/aelytud/homemanager
+  tag: "" # defaults to Chart.appVersion
+  pullPolicy: IfNotPresent
+webImage:
+  repository: ghcr.io/aelytud/homemanager-web
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
 
-instance:
-  name: homemanager
-  subtitle: home
+# Rendered verbatim to /etc/homemanager/homemanager.yaml (snake_case, see docs/configuration.md
+# and docs/homemanager.schema.json). Keep secrets out of here – use `secrets`.
+config:
+  server:
+    public_url: "https://home.example.com"
+  auth:
+    roles:
+      admin: [homemanager-admins, admins]
+    oidc:
+      enabled: true
+      issuer_url: "https://auth.example.com/application/o/homemanager/"
+      client_id: homemanager
+  # On the homePersistence volume; empty home files are created on first start.
+  home:
+    dir: /var/lib/homemanager/home
+  bridges:
+    zigbee_mqtt:
+      enabled: false
+      broker_host: mosquitto
+    simulator:
+      enabled: false
+
+# Volume for config.home.dir (the areas, automations and scenes edited in the UI), mounted via
+# server.extraVolumes. With enabled: false no claim is created: replace the `home` volume in
+# server.extraVolumes (e.g. with an emptyDir or another claim).
+homePersistence:
+  enabled: true
+  size: 1Gi
+  storageClass: ""
+  # Use an existing claim instead of creating one.
+  existingClaim: ""
+
+secrets:
+  # Secret whose keys are environment variables, e.g.
+  #   HOMEMANAGER_DATABASE__URL (optional, PostgreSQL/TimescaleDB), HOMEMANAGER_AUTH__SESSION__SECRET, HOMEMANAGER_AUTH__OIDC__CLIENT_SECRET,
+  #   HOMEMANAGER_AUTH__FORWARD_AUTH__SHARED_SECRET
+  existingSecret: ""
+  # Inline secrets (the chart creates a Secret). Development only.
+  values: {}
+
+extraEnv: []
 
 server:
+  # One replica: the bridges hold device connections and the home files live on a RWO volume.
   replicas: 1
-  port: 8123
-  corsOrigins: []
   resources:
-    requests:
-      cpu: 50m
-      memory: 64Mi
-    limits:
-      cpu: 500m
-      memory: 512Mi
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { memory: 256Mi }
   nodeSelector: {}
   tolerations: []
+  affinity: {}
+  # Deployment strategy, e.g. `{ type: Recreate }` for a ReadWriteOnce volume. Empty = RollingUpdate.
+  strategy:
+    type: Recreate
+  # Additional volumes, e.g. a ConfigMap with data files referenced from `config`. Rendered with
+  # `tpl`, so names may use templates such as '{{ include "app.fullname" . }}-data'.
+  extraVolumes:
+    - name: home
+      persistentVolumeClaim:
+        claimName: '{{ include "homemanager.homeClaim" . }}'
+  extraVolumeMounts:
+    - name: home
+      mountPath: /var/lib/homemanager
 
 web:
-  replicas: 1
-  port: 3000
+  replicas: 2
   resources:
-    requests:
-      cpu: 25m
-      memory: 64Mi
-    limits:
-      cpu: 250m
-      memory: 256Mi
+    requests: { cpu: 10m, memory: 32Mi }
+    limits: { memory: 128Mi }
   nodeSelector: {}
   tolerations: []
+  affinity: {}
 
-logging:
-  level: info
-  format: json
-
-storage:
-  mode: auto
-  databaseUrl: ""
-  existingSecret: ""
-
-auth:
-  mode: local
-  existingSecret: ""
-  jwtSecret: ""
-  sessionSecret: ""
-  bootstrapAdminUsername: admin
-  bootstrapAdminPassword: ""
-  bootstrapAdminEmail: admin@homemanager.local
-  sessionTtlHours: 168
-  cookieSecure: true
-  adminGroups:
-    - homemanager-admins
-    - admins
-  trustedProxy:
-    enabled: false
-    cidrs:
-      - 10.0.0.0/8
-      - 172.16.0.0/12
-      - 192.168.0.0/16
-    sharedSecret: ""
-  oidc:
-    enabled: false
-    providerName: authentik
-    issuerUrl: ""
-    clientId: ""
-    clientSecret: ""
-    redirectUri: ""
-
-bridges:
-  matter:
-    enabled: false
-    wsUrl: ws://127.0.0.1:5580/ws
-  zigbeeMqtt:
-    enabled: false
-    brokerHost: mosquitto
-    brokerPort: 1883
-    baseTopic: zigbee2mqtt
-    haDiscoveryPrefix: homeassistant
-  zwave:
-    enabled: false
-    wsUrl: ws://127.0.0.1:3001
-  esphome:
-    enabled: false
-  simulator:
-    enabled: true
-
-areasYaml: |
-  areas:
-    - id: living_room
-      name: Living room
-      floor: Ground floor
-    - id: office
-      name: Office
-      floor: First floor
-
-automationsYaml: |
-  automations: []
-
-scenesYaml: |
-  scenes: []
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+  # Mount a token only when the app talks to the Kubernetes API (then add RBAC).
+  automountToken: false
 
 ingress:
   enabled: false
   className: ""
-  host: homemanager.example.com
   annotations: {}
+  host: homemanager.example.com
   tls: []
 
 gatewayApi:
   enabled: false
-  host: homemanager.example.com
   parentRefs: []
+  host: homemanager.example.com
 
 networkPolicy:
   enabled: false
+  # Where the ingress controller / gateway runs.
   ingressNamespaceSelector: {}
   ingressPodSelector: {}
-  allowBridgeEgress: false
+  # Namespace running Prometheus (admin port 9090).
+  monitoringNamespaceSelector: {}
+  # App specific egress (external APIs, identity provider, …).
+  # MQTT broker, Matter/Z-Wave servers, ESPHome nodes on the LAN.
+  extraEgress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [169.254.0.0/16, 100.100.100.200/32]
 
 metrics:
   serviceMonitor:
     enabled: false
     interval: 30s
-    scrapeTimeout: 10s
     labels: {}

@@ -56,11 +56,13 @@
             id={node.id}
             name={node.name}
             kind={toTopoNodeKind(node.kind)}
-            kindLabel={node.kind_label}
+            kindLabel={node.kindLabel}
             addr={node.addr}
-            facts={node.facts}
             status={node.status ?? undefined}
-            meters={node.meters}
+            details={[
+              { label: 'facts', value: node.facts },
+              ...node.meters.map((m) => ({ label: m.label, value: `${m.value} %`, meter: m.value }))
+            ]}
             selected={selectedNode?.id === node.id}
             onclick={() => {
               selectedNodeId = node.id;
@@ -74,7 +76,7 @@
   {#if selectedNode}
     <Inspector
       title={selectedNode.name}
-      subtitle={`${selectedNode.kind_label} · ${selectedNode.addr}`}
+      subtitle={`${selectedNode.kindLabel} · ${selectedNode.addr}`}
     >
       {#snippet status()}
         {#if selectedNode.status}
