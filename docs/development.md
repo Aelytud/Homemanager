@@ -1,11 +1,12 @@
 # Development
 
 Requirements: the Rust toolchain from `rust-toolchain.toml` (rustup installs it) and Node 24.
-Docker is optional (PostgreSQL/TimescaleDB, MQTT, Zigbee2MQTT, Matter server). Until the Kronos
-crates are consumed via git tag, a KronosUI checkout must sit next to this repo.
+Docker is optional (PostgreSQL/TimescaleDB, MQTT, Zigbee2MQTT, Matter server). The Kronos
+crates and `@aelytud/kronos-ui` come from the KronosUI release (git tag / release tarball).
+Changes to the Kronos platform itself: see KronosUI `docs/platform/delivery.md` (local path
+dependencies, never committed).
 
 ```bash
-(cd ../KronosUI/packages/ui && npm ci && npm run pack:local)                # local kronos-ui package
 cargo run --bin homemanager -- serve --config examples/homemanager.dev.yaml # API :8080, admin :9090
 (cd web && npm install && npm run dev)                                      # http://localhost:5173
 ```
