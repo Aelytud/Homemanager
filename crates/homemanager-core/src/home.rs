@@ -164,6 +164,22 @@ impl HomeStore {
         self.write_raw_yaml("automations", &raw).await
     }
 
+    pub async fn write_scenes(&self, scenes: &[SceneDef]) -> Result<HomeBundle> {
+        let doc = ScenesFile {
+            scenes: scenes.to_vec(),
+        };
+        let raw = serde_yaml_ng::to_string(&doc)?;
+        self.write_raw_yaml("scenes", &raw).await
+    }
+
+    pub async fn write_areas(&self, areas: &[Area]) -> Result<HomeBundle> {
+        let doc = AreasFile {
+            areas: areas.to_vec(),
+        };
+        let raw = serde_yaml_ng::to_string(&doc)?;
+        self.write_raw_yaml("areas", &raw).await
+    }
+
     pub async fn reload(&self) -> Result<HomeBundle> {
         let next = Self::read_bundle(&self.dir)?;
         *self.bundle.write().await = next.clone();

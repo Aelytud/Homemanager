@@ -806,9 +806,11 @@ impl SimulatorBridge {
         };
         ctx.registry.set_bridge_topology(&self.id, topo).await;
 
+        let (energy_devs, energy_ents) = self.seed_energy_hardware(ctx).await;
+
         let mut info = self.info.write().await;
-        info.device_count = devices.len();
-        info.entity_count = entities.len();
+        info.device_count = devices.len() + energy_devs;
+        info.entity_count = entities.len() + energy_ents;
         info.last_updated = Utc::now();
         ctx.registry.upsert_bridge(info.clone()).await;
 
@@ -816,7 +818,7 @@ impl SimulatorBridge {
             .append_log(
                 "info",
                 "homemanager-core",
-                "Bootstrapped 13 virtual devices across Matter, Zigbee, Z-Wave, ESPHome",
+                "Bootstrapped 16 virtual devices across Matter, Zigbee, Z-Wave, ESPHome & Energy",
             )
             .await;
         ctx.registry
@@ -828,9 +830,146 @@ impl SimulatorBridge {
             .await;
     }
 
-    async fn recalculate_home_power(&self, ctx: &BridgeContext) {
+    async fn seed_energy_hardware(&self, ctx: &BridgeContext) -> (usize, usize) {
+        let now = Utc::now();
+        let devices = vec![
+            Device {
+                id: "dev_pv_inverter".into(),
+                name: "Rooftop PV Inverter".into(),
+                area_id: Some("utility_rack".into()),
+                protocol: Protocol::Esphome,
+                bridge_id: self.id.clone(),
+                manufacturer: "Fronius".into(),
+                model: "GEN24 8.0 Plus".into(),
+                sw_version: "1.30.4".into(),
+                ieee_or_node_id: "10.10.20.60:502".into(),
+                status: DeviceStatus::Online,
+                lqi: None,
+                battery_pct: None,
+                last_seen: now,
+                metadata: json!({ "strings": 2, "peak_kw": 8.0 }),
+            },
+            Device {
+                id: "dev_home_battery".into(),
+                name: "Home LFP Battery".into(),
+                area_id: Some("utility_rack".into()),
+                protocol: Protocol::Virtual,
+                bridge_id: self.id.clone(),
+                manufacturer: "BYD".into(),
+                model: "Battery-Box HVS 10.2".into(),
+                sw_version: "3.24".into(),
+                ieee_or_node_id: "bms-hvs-01".into(),
+                status: DeviceStatus::Online,
+                lqi: None,
+                battery_pct: Some(72),
+                last_seen: now,
+                metadata: json!({ "capacity_kwh": 10.2 }),
+            },
+            Device {
+                id: "dev_grid_meter".into(),
+                name: "Bidirectional Grid Meter".into(),
+                area_id: Some("utility_rack".into()),
+                protocol: Protocol::Mqtt,
+                bridge_id: self.id.clone(),
+                manufacturer: "Shelly".into(),
+                model: "Pro 3EM".into(),
+                sw_version: "1.4.4".into(),
+                ieee_or_node_id: "shellypro3em-9c12".into(),
+                status: DeviceStatus::Online,
+                lqi: None,
+                battery_pct: None,
+                last_seen: now,
+                metadata: json!({ "phases": 3 }),
+            },
+        ];
+
+        let entities = vec![
+            Entity {
+                id: "sensor.solar_power".into(),
+                device_id: "dev_pv_inverter".into(),
+                area_id: Some("utility_rack".into()),
+                bridge_id: self.id.clone(),
+                protocol: Protocol::Esphome,
+                name: "Solar generation".into(),
+                domain: Domain::Power,
+                state: "0".into(),
+                numeric_value: Some(0.0),
+                unit: Some("W".into()),
+                attributes: json!({ "device_class": "power", "energy_role": "solar" }),
+                capabilities: vec![],
+                last_changed: now,
+                last_updated: now,
+            },
+            Entity {
+                id: "sensor.battery_power".into(),
+                device_id: "dev_home_battery".into(),
+                area_id: Some("utility_rack".into()),
+                bridge_id: self.id.clone(),
+                protocol: Protocol::Virtual,
+                name: "Battery power".into(),
+                domain: Domain::Power,
+                state: "0".into(),
+                numeric_value: Some(0.0),
+                unit: Some("W".into()),
+                attributes: json!({ "device_class": "power", "energy_role": "battery" }),
+                capabilities: vec![],
+                last_changed: now,
+                last_updated: now,
+            },
+            Entity {
+                id: "sensor.battery_soc".into(),
+                device_id: "dev_home_battery".into(),
+                area_id: Some("utility_rack".into()),
+                bridge_id: self.id.clone(),
+                protocol: Protocol::Virtual,
+                name: "Battery state of charge".into(),
+                domain: Domain::Sensor,
+                state: "72".into(),
+                numeric_value: Some(72.0),
+                unit: Some("%".into()),
+                attributes: json!({ "device_class": "battery", "energy_role": "battery_soc" }),
+                capabilities: vec![],
+                last_changed: now,
+                last_updated: now,
+            },
+            Entity {
+                id: "sensor.grid_power".into(),
+                device_id: "dev_grid_meter".into(),
+                area_id: Some("utility_rack".into()),
+                bridge_id: self.id.clone(),
+                protocol: Protocol::Mqtt,
+                name: "Grid net power".into(),
+                domain: Domain::Power,
+                state: "0".into(),
+                numeric_value: Some(0.0),
+                unit: Some("W".into()),
+                attributes: json!({ "device_class": "power", "energy_role": "grid" }),
+                capabilities: vec![],
+                last_changed: now,
+                last_updated: now,
+            },
+        ];
+
+        let dev_len = devices.len();
+        let ent_len = entities.len();
+        for d in devices {
+            ctx.registry.upsert_device(d.clone()).await;
+            let _ = ctx.store.upsert_device(&d).await;
+        }
+        for e in entities {
+            ctx.registry.upsert_entity(e.clone()).await;
+            let _ = ctx.store.upsert_entity(&e).await;
+        }
+        (dev_len, ent_len)
+    }
+
+    async fn recalculate_home_power(&self, ctx: &BridgeContext, tick: u64) {
+        use chrono::Timelike;
+        use homemanager_core::energy::EnergySample;
+
         let entities = ctx.registry.list_entities().await;
         let mut total = 184.0;
+        let mut current_soc = 72.0;
         for e in entities {
             match e.id.as_str() {
                 "light.living_ceiling" if e.state == "on" => {
@@ -851,19 +990,82 @@ impl SimulatorBridge {
                 "switch.kitchen_espresso" if e.state == "on" => {
                     total += 1180.0;
                 }
+                "sensor.battery_soc" => {
+                    if let Some(soc) = e.numeric_value {
+                        current_soc = soc.clamp(15.0, 98.0);
+                    }
+                }
                 _ => {}
             }
         }
-        let rounded = total.round();
+        let home_w = total.round();
+        let now = Utc::now();
+        let hour_f = f64::from(now.hour()) + f64::from(now.minute()) / 60.0;
+        let wave = ((tick as f64) * 0.35).sin();
+        let solar_curve = if (6.0..=20.0).contains(&hour_f) {
+            ((hour_f - 6.0) / 14.0 * std::f64::consts::PI)
+                .sin()
+                .max(0.0)
+        } else {
+            0.0
+        };
+        let solar_w = (3400.0 * solar_curve * (1.0 + 0.05 * wave)).round();
+
+        let surplus = solar_w - home_w;
+        let (battery_charge_w, battery_discharge_w, grid_import_w, grid_export_w) =
+            if surplus > 40.0 && current_soc < 96.0 {
+                let charge = surplus.min(2200.0).round();
+                let export = (surplus - charge).max(0.0).round();
+                (charge, 0.0, 0.0, export)
+            } else if surplus >= 0.0 {
+                (0.0, 0.0, 0.0, surplus.round())
+            } else if current_soc > 18.0 {
+                let deficit = (-surplus).round();
+                let discharge = deficit.min(2400.0);
+                let import = (deficit - discharge).max(0.0);
+                (0.0, discharge, import, 0.0)
+            } else {
+                (0.0, 0.0, (-surplus).round(), 0.0)
+            };
+
+        let next_soc =
+            (current_soc + (battery_charge_w - battery_discharge_w) / 36000.0).clamp(15.0, 98.0);
+        let battery_net_w = (battery_discharge_w - battery_charge_w).round();
+        let grid_net_w = (grid_import_w - grid_export_w).round();
+
+        for (id, state_str, val) in [
+            ("sensor.home_power", format!("{home_w:.0}"), home_w),
+            ("sensor.solar_power", format!("{solar_w:.0}"), solar_w),
+            (
+                "sensor.battery_power",
+                format!("{battery_net_w:.0}"),
+                battery_net_w,
+            ),
+            (
+                "sensor.battery_soc",
+                format!("{next_soc:.1}"),
+                (next_soc * 10.0).round() / 10.0,
+            ),
+            ("sensor.grid_power", format!("{grid_net_w:.0}"), grid_net_w),
+        ] {
+            let _ = ctx
+                .registry
+                .update_entity_state(id, state_str, Some(val), None, &self.id)
+                .await;
+        }
+
         let _ = ctx
-            .registry
-            .update_entity_state(
-                "sensor.home_power",
-                format!("{rounded:.0}"),
-                Some(rounded),
-                None,
-                &self.id,
-            )
+            .store
+            .record_energy_sample(&EnergySample {
+                recorded_at: now,
+                solar_w,
+                home_w,
+                grid_import_w,
+                grid_export_w,
+                battery_charge_w,
+                battery_discharge_w,
+                battery_soc_pct: Some((next_soc * 10.0).round() / 10.0),
+            })
             .await;
     }
 }
@@ -889,7 +1091,7 @@ impl ProtocolBridge for SimulatorBridge {
         }
         *self.ctx.write().await = Some(ctx.clone());
         self.seed(&ctx).await;
-        self.recalculate_home_power(&ctx).await;
+        self.recalculate_home_power(&ctx, 0).await;
 
         let mut tick = 0u64;
         loop {
@@ -918,6 +1120,7 @@ impl ProtocolBridge for SimulatorBridge {
                     &self.id,
                 )
                 .await;
+            self.recalculate_home_power(&ctx, tick).await;
 
             if let Some(hp) = ctx.registry.get_entity("sensor.home_power").await {
                 let _ = ctx
@@ -1044,7 +1247,7 @@ impl ProtocolBridge for SimulatorBridge {
             .ok_or_else(|| anyhow!("failed to update {}", cmd.entity_id))?;
 
         let _ = ctx.store.upsert_entity(&updated).await;
-        self.recalculate_home_power(&ctx).await;
+        self.recalculate_home_power(&ctx, 0).await;
         Ok(())
     }
 

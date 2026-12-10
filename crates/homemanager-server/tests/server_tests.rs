@@ -12,10 +12,12 @@ use homemanager_core::automation::AutomationEngine;
 use homemanager_core::bus::EventBus;
 use homemanager_core::config::Config;
 use homemanager_core::home::HomeStore;
+use homemanager_core::rbac::build_rbac_service;
 use homemanager_core::registry::StateRegistry;
 use homemanager_db::memory::MemoryStore;
 use homemanager_db::{StateStore, StoreTokenVerifier};
 use homemanager_server::{AppState, router};
+use kronos_rbac::MemoryRbacStore;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
@@ -52,6 +54,8 @@ async fn app(home: &TempHome) -> axum::Router {
     cfg.home.dir.clone_from(&home.0);
 
     let store: Arc<dyn StateStore> = Arc::new(MemoryStore::new());
+    let rbac = build_rbac_service(Arc::new(MemoryRbacStore::new()), &cfg);
+    rbac.ensure_defaults().await.unwrap();
     let home = HomeStore::load_from_dir(&cfg.home.dir).unwrap();
     let registry = StateRegistry::new(EventBus::new(64), home.snapshot().await);
     let bridges =
@@ -59,6 +63,7 @@ async fn app(home: &TempHome) -> axum::Router {
     let automation = AutomationEngine::new(Arc::clone(&registry), bridges.clone());
     let auth = kronos_auth::Auth::builder(cfg.auth.clone(), &cfg.server)
         .api_tokens(Arc::new(StoreTokenVerifier(Arc::clone(&store))))
+        .permission_resolver(Arc::new(rbac.clone()))
         .build()
         .unwrap();
     let server = kronos_http::Server::new(cfg.server.clone());
@@ -69,12 +74,14 @@ async fn app(home: &TempHome) -> axum::Router {
         store,
         bridges,
         automation,
+        rbac,
     })))
 }
 
 enum As<'a> {
     Anonymous,
     User(&'a str),
+    Guest(&'a str),
     Admin,
     Untrusted,
     Token(&'a str),
@@ -89,20 +96,26 @@ fn request(method: Method, uri: &str, who: &As<'_>, body: Option<Value>) -> Requ
             b = b
                 .header("x-authentik-uid", format!("uid-{name}"))
                 .header("x-authentik-username", *name)
-                .header("x-authentik-groups", "family");
+                .header("x-authentik-groups", "grp-homemanager-access");
+        }
+        As::Guest(name) => {
+            b = b
+                .header("x-authentik-uid", format!("uid-{name}"))
+                .header("x-authentik-username", *name)
+                .header("x-authentik-groups", "grp-homemanager-guest");
         }
         As::Admin => {
             b = b
                 .header("x-authentik-uid", "uid-root")
                 .header("x-authentik-username", "root")
-                .header("x-authentik-groups", "homemanager-admins");
+                .header("x-authentik-groups", "grp-homemanager-admin");
         }
         As::Untrusted => {
             peer = [192, 168, 1, 50];
             b = b
                 .header("x-authentik-uid", "uid-root")
                 .header("x-authentik-username", "root")
-                .header("x-authentik-groups", "homemanager-admins");
+                .header("x-authentik-groups", "grp-homemanager-admin");
         }
         As::Token(t) => b = b.header(header::AUTHORIZATION, format!("Bearer {t}")),
     }
@@ -284,4 +297,153 @@ async fn api_json_is_camel_case() {
     assert_eq!(status, StatusCode::OK);
     assert!(body.get("keyMetrics").is_some(), "{body}");
     assert!(body["summary"].get("activeLights").is_some());
+}
+
+#[tokio::test]
+async fn granular_rbac_auto_discovers_and_enforces_permissions() {
+    let home = TempHome::new();
+    let app = app(&home).await;
+
+    // Guest signs in with grp-homemanager-guest -> auto-discovered with 0 permissions.
+    let (status, _) = call(
+        &app,
+        request(Method::GET, "/api/v1/devices", &As::Guest("bob"), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = call(
+        &app,
+        request(Method::GET, "/api/v1/energy", &As::Guest("bob"), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Standard access user can read energy & customize personal dashboard, not manage RBAC.
+    let (status, energy) = call(
+        &app,
+        request(
+            Method::GET,
+            "/api/v1/energy?range=day",
+            &As::User("alex"),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{energy}");
+    assert!(energy["flow"].get("solarW").is_some());
+    let (status, _) = call(
+        &app,
+        request(Method::GET, "/api/v1/rbac/groups", &As::User("alex"), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Admin sees auto-discovered group and grants devices.read to grp-homemanager-guest.
+    let (status, groups) = call(
+        &app,
+        request(Method::GET, "/api/v1/rbac/groups", &As::Admin, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let names: Vec<&str> = groups["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|g| g["name"].as_str())
+        .collect();
+    assert!(names.contains(&"grp-homemanager-guest"), "{names:?}");
+
+    let (status, _) = call(
+        &app,
+        request(
+            Method::PUT,
+            "/api/v1/rbac/groups/grp-homemanager-guest",
+            &As::Admin,
+            Some(json!({ "description": "Read-only guests", "permissions": ["devices.read"] })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = call(
+        &app,
+        request(Method::GET, "/api/v1/devices", &As::Guest("bob"), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(
+        &app,
+        request(Method::GET, "/api/v1/energy", &As::Guest("bob"), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn structured_automations_and_dashboards_persist() {
+    let home = TempHome::new();
+    let app = app(&home).await;
+
+    let (status, dash) = call(
+        &app,
+        request(
+            Method::GET,
+            "/api/v1/dashboards/home",
+            &As::User("alex"),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(dash["widgets"].as_array().unwrap().len(), 7);
+
+    let (status, saved) = call(
+        &app,
+        request(
+            Method::PUT,
+            "/api/v1/dashboards/home",
+            &As::User("alex"),
+            Some(json!({
+                "widgets": [
+                    { "id": "w_custom_1", "kind": "energy_flow", "title": "Solar Flow", "span": 12, "config": {} }
+                ]
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["widgets"].as_array().unwrap().len(), 1);
+
+    let (status, created) = call(
+        &app,
+        request(
+            Method::POST,
+            "/api/v1/automations",
+            &As::Admin,
+            Some(json!({
+                "id": "",
+                "name": "Solar Surplus Alert",
+                "description": "Log when solar generation is high",
+                "enabled": true,
+                "triggers": [{ "type": "numeric_state", "entity_id": "sensor.solar_power", "above": 2500.0 }],
+                "conditions": [],
+                "actions": [{ "type": "log", "level": "info", "message": "High solar output" }]
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["automation"]["id"].as_str().unwrap().to_string();
+
+    let (status, _) = call(
+        &app,
+        request(
+            Method::DELETE,
+            &format!("/api/v1/automations/{id}"),
+            &As::Admin,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
 }

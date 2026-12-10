@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/Aelytud/Homemanager"
@@ -23,13 +23,13 @@ homemanager-db = { path = "crates/homemanager-db" }
 homemanager-bridges = { path = "crates/homemanager-bridges" }
 homemanager-server = { path = "crates/homemanager-server" }
 
-# Kronos platform. Released apps use the git tag; for unreleased KronosUI changes switch to
-# `path = "../KronosUI/crates/<crate>"` temporarily (see KronosUI/docs/platform/delivery.md).
-kronos-telemetry = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.1.0" }
-kronos-config = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.1.0" }
-kronos-http = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.1.0" }
-kronos-auth = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.1.0" }
-kronos-db = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.1.0" }
+# Kronos platform.
+kronos-telemetry = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.2.0" }
+kronos-config = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.2.0" }
+kronos-http = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.2.0" }
+kronos-auth = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.2.0" }
+kronos-rbac = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.2.0" }
+kronos-db = { git = "https://github.com/Aelytud/KronosUI", tag = "v0.2.0" }
 
 # Async & web
 tokio = { version = "1.54", features = ["full"] }

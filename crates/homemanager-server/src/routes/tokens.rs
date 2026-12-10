@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use homemanager_core::model::ApiTokenRecord;
+use homemanager_core::rbac::PERM_TOKENS_MANAGE;
 
 use crate::state::AppState;
 
@@ -24,6 +25,8 @@ pub async fn list_tokens(
     user: Principal,
     State(state): State<AppState>,
 ) -> Result<Json<Value>, ApiError> {
+    user.require_permission(PERM_TOKENS_MANAGE)
+        .map_err(|e| ApiError::forbidden(e.to_string()))?;
     let tokens = state
         .store
         .list_api_tokens(&user.subject)
@@ -38,6 +41,8 @@ pub async fn create_token(
     State(state): State<AppState>,
     Json(body): Json<CreateTokenBody>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    user.require_permission(PERM_TOKENS_MANAGE)
+        .map_err(|e| ApiError::forbidden(e.to_string()))?;
     // A token must not mint further tokens (it would outlive its own revocation).
     if user.method == AuthMethod::ApiToken {
         return Err(ApiError::forbidden("API tokens cannot create tokens"));
@@ -74,6 +79,8 @@ pub async fn delete_token(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
+    user.require_permission(PERM_TOKENS_MANAGE)
+        .map_err(|e| ApiError::forbidden(e.to_string()))?;
     let removed = state
         .store
         .revoke_api_token(id, &user.subject)

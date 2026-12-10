@@ -1,8 +1,10 @@
 pub mod automation;
 pub mod bus;
 pub mod config;
+pub mod energy;
 pub mod home;
 pub mod model;
+pub mod rbac;
 pub mod registry;
 
 #[cfg(test)]

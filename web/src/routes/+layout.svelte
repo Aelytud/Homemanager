@@ -1,273 +1,194 @@
 <script lang="ts">
   import '../app.css';
   import type { Snippet } from 'svelte';
-  import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import {
+    Callout,
+    EmptyState,
     KronosShell,
+    Status,
     ToastViewport,
-    UserRow,
-    initKronosTheme,
-    registerHotkey,
-    type AelytudAppEntry,
     type CommandGroup,
-    type NavGroupDef,
-    type StatusLineSegment
+    type NavGroupDef
   } from '@aelytud/kronos-ui';
+  import { goto } from '$app/navigation';
+  import { api } from '$lib/api/client.js';
+  import { session } from '$lib/state/session.svelte.js';
   import {
-    activateScene,
     connectWs,
-    getAutomations,
-    getBridges,
-    getDevices,
-    getEntities,
+    disconnectWs,
     getOverview,
-    getScenes,
     isWsConnected,
     refreshAll
   } from '$lib/state/home.svelte.js';
-  import { session } from '$lib/state/session.svelte.js';
+  import type { InstanceInfo } from '$lib/types/homemanager.js';
 
-  interface Props {
-    children: Snippet;
-  }
+  let { children }: { children: Snippet } = $props();
 
-  let { children }: Props = $props();
-
-  let clock = $state('');
-  let bootstrapped = $state(false);
-
-  function updateClock(): void {
-    const d = new Date();
-    clock = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-  }
-
-  $effect(() => {
-    initKronosTheme();
-    updateClock();
-    const timer = setInterval(updateClock, 15000);
-    return () => clearInterval(timer);
+  let instance = $state<InstanceInfo>({
+    name: 'Homemanager',
+    subtitle: 'Smart Home & Energy',
+    storage: 'memory'
   });
 
-  const currentPath = $derived(page.url.pathname);
-  const isLogin = $derived(currentPath.startsWith('/login'));
+  const isLogin = $derived(page.url.pathname === '/login');
+  const overview = $derived(getOverview());
+  const wsUp = $derived(isWsConnected());
+  const hasAnyPermission = $derived(
+    session.isAdmin ||
+      session.canAny(
+        'home.read',
+        'energy.read',
+        'devices.read',
+        'automations.read',
+        'bridges.read',
+        'logs.read',
+        'tokens.manage',
+        'rbac.read',
+        'rbac.manage'
+      )
+  );
 
   $effect(() => {
-    if (isLogin) return;
-    if (bootstrapped && session.user) return;
-    bootstrapped = true;
-
-    // Anonymous users are redirected to /login by the API client (401 handler).
-    void (async () => {
-      if (!(await session.load())) {
-        await goto('/login', { replaceState: true });
+    void session.load().then((p) => {
+      if (!p && !isLogin) {
+        void goto(`/login?returnTo=${encodeURIComponent(page.url.pathname + page.url.search)}`);
         return;
       }
-      await refreshAll();
-      connectWs();
-    })();
-  });
-
-  $effect(() => {
-    if (isLogin) return;
-    const unsubs = [
-      registerHotkey('g o', () => void goto('/'), { label: 'Overview', group: 'Navigation' }),
-      registerHotkey('g d', () => void goto('/devices'), {
-        label: 'Devices & entities',
-        group: 'Navigation'
-      }),
-      registerHotkey('g a', () => void goto('/automations'), {
-        label: 'Automations & YAML',
-        group: 'Navigation'
-      }),
-      registerHotkey('g t', () => void goto('/topology'), {
-        label: 'Mesh topology',
-        group: 'Navigation'
-      }),
-      registerHotkey('g b', () => void goto('/bridges'), {
-        label: 'Protocol bridges',
-        group: 'Navigation'
-      }),
-      registerHotkey('g l', () => void goto('/logs'), {
-        label: 'Event logs',
-        group: 'Navigation'
-      }),
-      registerHotkey('g s', () => void goto('/settings'), {
-        label: 'Settings',
-        group: 'Navigation'
-      })
-    ];
+      if (p) {
+        void api.get<InstanceInfo>('/api/v1/instance').then((r) => (instance = r));
+        void refreshAll();
+        connectWs();
+      }
+    });
     return () => {
-      for (const off of unsubs) off();
+      disconnectWs();
     };
   });
 
-  const overview = $derived(getOverview());
-  const devices = $derived(getDevices());
-  const entities = $derived(getEntities());
-  const bridges = $derived(getBridges());
-  const automations = $derived(getAutomations());
-  const scenes = $derived(getScenes());
-  const wsConnected = $derived(isWsConnected());
-
-  const activeBridgeAlert = $derived(
-    bridges.some((b) => b.enabled && b.status === 'degraded')
-  );
-  const degradedCount = $derived(overview?.summary.degraded || 0);
-
-  const apps = $derived<AelytudAppEntry[]>([
-    { id: 'autoland', name: 'Autoland', href: '#autoland', icon: 'home', description: 'Portal' },
-    { id: 'keto', name: 'Keto', href: '#keto', icon: 'terminal', description: 'Workspaces' },
-    { id: 'halcyon', name: 'Halcyon', href: '#halcyon', icon: 'server', description: 'Game panel' },
-    {
-      id: 'homemanager',
-      name: 'Homemanager',
-      href: '/',
-      icon: 'activity',
-      description: 'Smart home',
-      alert: degradedCount > 0 || activeBridgeAlert
+  const navGroups = $derived.by<NavGroupDef[]>(() => {
+    const p = page.url.pathname;
+    const overviewItems = [];
+    if (session.can('home.read')) {
+      overviewItems.push({ label: 'Home', href: '/', icon: 'home' as const, active: p === '/' });
     }
-  ]);
-
-
-  const navGroups = $derived<NavGroupDef[]>([
-    {
-      items: [
-        {
-          label: 'Command menu',
-          shortcut: 'mod+k',
-          onClick: () => window.dispatchEvent(new Event('kronos:command'))
-        },
-        {
-          label: 'Overview',
-          href: '/',
-          active: currentPath === '/',
-          shortcut: 'g o'
-        },
-        {
-          label: 'Devices',
-          href: '/devices',
-          active: currentPath === '/devices',
-          count: overview?.summary.devices ?? devices.length,
-          shortcut: 'g d'
-        },
-        {
-          label: 'Automations',
-          href: '/automations',
-          active: currentPath === '/automations',
-          count: overview?.summary.automations ?? automations.length,
-          shortcut: 'g a'
-        }
-      ]
-    },
-    {
-      title: 'Protocols',
-      items: [
-        {
-          label: 'Matter · Zigbee · Z-Wave',
-          href: '/bridges',
-          active: currentPath === '/bridges',
-          shortcut: 'g b'
-        },
-        {
-          label: 'Mesh topology',
-          href: '/topology',
-          active: currentPath === '/topology',
-          shortcut: 'g t'
-        },
-        {
-          label: 'Event logs',
-          href: '/logs',
-          active: currentPath === '/logs',
-          shortcut: 'g l'
-        }
-      ]
+    if (session.can('energy.read')) {
+      overviewItems.push({
+        label: 'Solar & Energy',
+        href: '/energy',
+        icon: 'sun' as const,
+        active: p.startsWith('/energy')
+      });
     }
-  ]);
 
-  const statusLeft = $derived<StatusLineSegment[]>([
-    { text: '1:overview', href: '/', active: currentPath === '/' },
-    { text: '2:devices', href: '/devices', active: currentPath === '/devices' },
-    { text: '3:automations', href: '/automations', active: currentPath === '/automations' },
-    { text: '4:topology', href: '/topology', active: currentPath === '/topology' },
-    { text: '5:bridges', href: '/bridges', active: currentPath === '/bridges' },
-    { text: '6:logs', href: '/logs', active: currentPath === '/logs' }
-  ]);
+    const controlItems = [];
+    if (session.can('devices.read')) {
+      controlItems.push({
+        label: 'Devices',
+        href: '/devices',
+        icon: 'lightbulb' as const,
+        count: overview?.summary.devices,
+        active: p.startsWith('/devices')
+      });
+    }
+    if (session.can('automations.read')) {
+      controlItems.push({
+        label: 'Automations',
+        href: '/automations',
+        icon: 'zap' as const,
+        count: overview?.summary.automations,
+        active: p.startsWith('/automations')
+      });
+    }
+    if (session.can('bridges.read')) {
+      controlItems.push({
+        label: 'Topology',
+        href: '/topology',
+        icon: 'network' as const,
+        active: p.startsWith('/topology')
+      });
+    }
 
-  const statusRight = $derived.by<StatusLineSegment[]>(() => {
-    const segs: StatusLineSegment[] = [];
-    if (degradedCount > 0) {
-      segs.push({ text: `${degradedCount} degraded`, tone: 'warning' });
+    const systemItems = [];
+    if (session.can('logs.read')) {
+      systemItems.push({
+        label: 'Event logs',
+        href: '/logs',
+        icon: 'logs' as const,
+        active: p.startsWith('/logs')
+      });
     }
-    const power = overview?.telemetry.currentPowerW;
-    if (power != null) {
-      segs.push({ text: `${Math.round(power)} W` });
-    }
-    segs.push({
-      text: wsConnected ? 'ws live' : 'ws offline',
-      tone: wsConnected ? 'success' : 'warning'
+    systemItems.push({
+      label: 'Settings',
+      href: '/settings',
+      icon: 'settings' as const,
+      active: p.startsWith('/settings') || p.startsWith('/bridges')
     });
-    if (clock) {
-      segs.push({ text: clock });
-    }
-    return segs;
+
+    const groups: NavGroupDef[] = [];
+    if (overviewItems.length > 0) groups.push({ title: 'Home', items: overviewItems });
+    if (controlItems.length > 0) groups.push({ title: 'Automation & Devices', items: controlItems });
+    if (systemItems.length > 0) groups.push({ title: 'System', items: systemItems });
+    return groups;
   });
 
   const commandGroups = $derived<CommandGroup[]>([
     {
-      title: 'Go to',
-      items: [
-        { label: 'Overview', shortcut: 'g o', onRun: () => void goto('/') },
-        { label: 'Devices & Entities', shortcut: 'g d', onRun: () => void goto('/devices') },
-        { label: 'Automations & YAML', shortcut: 'g a', onRun: () => void goto('/automations') },
-        { label: 'Mesh Topology', shortcut: 'g t', onRun: () => void goto('/topology') },
-        { label: 'Protocol Bridges', shortcut: 'g b', onRun: () => void goto('/bridges') },
-        { label: 'Live Logs', shortcut: 'g l', onRun: () => void goto('/logs') },
-        { label: 'Settings & Appearance', shortcut: 'g s', onRun: () => void goto('/settings') }
-      ]
-    },
-    {
-      title: 'Scenes',
-      items: scenes.map((s) => ({
-        label: `Activate ${s.name}`,
-        hint: s.description,
-        onRun: () => void activateScene(s.id)
-      }))
-    },
-    {
-      title: 'System',
-      items: [
-        { label: 'Refresh telemetry', onRun: () => void refreshAll() },
-        { label: 'Sign out', onRun: () => void session.logout() }
-      ]
+      title: 'Navigate',
+      items: navGroups.flatMap((g) =>
+        g.items.map((item) => ({
+          id: item.href ?? item.label,
+          label: item.label,
+          onRun: () => {
+            if (item.href) void goto(item.href);
+          }
+        }))
+      )
     }
   ]);
 </script>
 
 {#if isLogin}
   {@render children()}
-  <ToastViewport />
 {:else}
   <KronosShell
     appId="homemanager"
-    appName="homemanager"
-    appSub={overview?.summary.storage || 'home'}
-    {apps}
+    appName={instance.name}
+    appSub={instance.subtitle}
+    showRail={false}
     {navGroups}
     {commandGroups}
     principal={session.shellPrincipal}
     settingsHref="/settings"
-    {statusLeft}
-    {statusRight}
+    accessHref={session.canViewAccess ? '/settings?tab=access' : undefined}
+    onSignOut={() => {
+      disconnectWs();
+      void session.logout();
+    }}
   >
-    {#snippet sidebarFooter()}
-      <UserRow
-        name={session.name || (session.loaded ? 'Signed out' : 'Loading')}
-        email={session.user?.email || `${entities.length} entities`}
-        onclick={() => void goto('/settings')}
-      />
+    {#snippet topbar()}
+      <Status tone={wsUp ? 'success' : 'warning'}>
+        {wsUp ? 'Live' : 'Reconnecting'}
+      </Status>
     {/snippet}
 
-    {@render children()}
+    {#if session.user && !hasAnyPermission}
+      <div class="h-settings-body" style="padding-top: var(--space-6)">
+        <Callout tone="warning" word="No permissions assigned">
+          Signed in as <strong>{session.user.displayName ?? session.user.username}</strong>
+          with Authentik groups:
+          <code>{(session.user.groups ?? []).join(', ') || '(none)'}</code>.
+          Matching <code>grp-homemanager-*</code> groups are auto-discovered and start with read-only empty permissions until an administrator configures them in Settings → Access.
+        </Callout>
+        <EmptyState
+          title="Waiting for access"
+          description="Ask a Homemanager administrator to enable permissions for your group."
+        />
+      </div>
+    {:else}
+      {@render children()}
+    {/if}
   </KronosShell>
 {/if}
+
+<ToastViewport />

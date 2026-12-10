@@ -1,13 +1,15 @@
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 
 use homemanager_core::automation::CommandExecutor;
 use homemanager_core::model::EntityCommand;
+use homemanager_core::rbac::{PERM_DEVICES_CONTROL, PERM_HOME_READ};
 
 use kronos_auth::Principal;
+use kronos_http::ApiError;
 
 use crate::state::AppState;
 
@@ -42,14 +44,19 @@ impl Drop for WsClientGuard {
 }
 
 pub async fn ws_handler(
-    _user: Principal,
+    user: Principal,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
-) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_socket(socket, state))
+) -> Result<Response, ApiError> {
+    user.require_permission(PERM_HOME_READ)
+        .map_err(|e| ApiError::forbidden(e.to_string()))?;
+    let can_control = user.has_permission(PERM_DEVICES_CONTROL);
+    Ok(ws
+        .on_upgrade(move |socket| handle_socket(socket, state, can_control))
+        .into_response())
 }
 
-async fn handle_socket(socket: WebSocket, state: AppState) {
+async fn handle_socket(socket: WebSocket, state: AppState, can_control: bool) {
     let _guard = WsClientGuard::enter();
     let (mut sender, mut receiver) = socket.split();
     let mut rx = state.registry.bus().subscribe();
@@ -71,6 +78,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 action,
                 params,
             }) = serde_json::from_str::<ClientWsFrame>(&txt)
+            && can_control
         {
             let _ = state
                 .bridges

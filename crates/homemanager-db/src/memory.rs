@@ -5,6 +5,7 @@ use serde_json::json;
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
+use homemanager_core::energy::{DashboardLayout, EnergySample};
 use homemanager_core::model::{
     ApiTokenRecord, Area, AreaBar, AutomationRun, Device, Entity, HistoryPoint, HistoryRange,
     HourlyBar, PowerTelemetry,
@@ -14,6 +15,8 @@ use crate::StateStore;
 
 pub struct MemoryStore {
     history: RwLock<Vec<HistoryPoint>>,
+    energy_samples: RwLock<Vec<EnergySample>>,
+    dashboards: RwLock<BTreeMap<(String, String), DashboardLayout>>,
     areas: RwLock<BTreeMap<String, Area>>,
     devices: RwLock<BTreeMap<String, Device>>,
     entities: RwLock<BTreeMap<String, Entity>>,
@@ -25,6 +28,8 @@ impl MemoryStore {
     pub fn new() -> Self {
         Self {
             history: RwLock::new(Self::build_demo_history()),
+            energy_samples: RwLock::new(Vec::new()),
+            dashboards: RwLock::new(BTreeMap::new()),
             areas: RwLock::new(BTreeMap::new()),
             devices: RwLock::new(BTreeMap::new()),
             entities: RwLock::new(BTreeMap::new()),
@@ -304,5 +309,49 @@ impl StateStore for MemoryStore {
 
     async fn prune_old_history(&self, _older_than: DateTime<Utc>) -> anyhow::Result<u64> {
         Ok(0)
+    }
+
+    async fn record_energy_sample(&self, sample: &EnergySample) -> anyhow::Result<()> {
+        let mut samples = self.energy_samples.write().await;
+        samples.push(sample.clone());
+        if samples.len() > 5000 {
+            let drain = samples.len() - 5000;
+            samples.drain(0..drain);
+        }
+        Ok(())
+    }
+
+    async fn list_energy_samples(&self, since: DateTime<Utc>) -> anyhow::Result<Vec<EnergySample>> {
+        let samples = self.energy_samples.read().await;
+        Ok(samples
+            .iter()
+            .filter(|s| s.recorded_at >= since)
+            .cloned()
+            .collect())
+    }
+
+    async fn get_dashboard_layout(
+        &self,
+        subject: &str,
+        dashboard_id: &str,
+    ) -> anyhow::Result<Option<DashboardLayout>> {
+        Ok(self
+            .dashboards
+            .read()
+            .await
+            .get(&(subject.to_string(), dashboard_id.to_string()))
+            .cloned())
+    }
+
+    async fn save_dashboard_layout(
+        &self,
+        subject: &str,
+        layout: &DashboardLayout,
+    ) -> anyhow::Result<DashboardLayout> {
+        self.dashboards.write().await.insert(
+            (subject.to_string(), layout.dashboard_id.clone()),
+            layout.clone(),
+        );
+        Ok(layout.clone())
     }
 }

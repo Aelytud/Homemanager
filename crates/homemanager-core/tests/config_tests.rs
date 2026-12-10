@@ -23,7 +23,9 @@ fn examples_are_valid() {
         "homemanager.forward-auth.yaml",
         "homemanager.dev.yaml",
     ] {
-        let yaml = std::fs::read_to_string(examples().join(name)).unwrap();
+        let yaml = std::fs::read_to_string(examples().join(name))
+            .unwrap()
+            .replace("\r\n", "\n");
         let yaml = yaml.replacen("auth:\n", secret, 1);
         load_str::<Config>(&yaml).unwrap_or_else(|e| panic!("{name}: {e}"));
     }

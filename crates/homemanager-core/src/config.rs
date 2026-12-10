@@ -12,17 +12,34 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Root configuration (`homemanager.yaml`).
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub server: ServerConfig,
     pub auth: AuthConfig,
+    #[serde(default = "crate::rbac::default_rbac_config")]
+    pub rbac: kronos_rbac::RbacConfig,
     pub telemetry: TelemetryConfig,
     /// Optional: without `database.url` state and telemetry live in memory (lost on restart).
     pub database: DatabaseConfig,
     pub instance: InstanceConfig,
     pub home: HomeConfig,
     pub bridges: BridgesConfig,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            server: ServerConfig::default(),
+            auth: AuthConfig::default(),
+            rbac: crate::rbac::default_rbac_config(),
+            telemetry: TelemetryConfig::default(),
+            database: DatabaseConfig::default(),
+            instance: InstanceConfig::default(),
+            home: HomeConfig::default(),
+            bridges: BridgesConfig::default(),
+        }
+    }
 }
 
 /// How the instance presents itself in the UI.

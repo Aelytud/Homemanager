@@ -17,4 +17,5 @@ pub struct AppState {
     pub store: Arc<dyn StateStore>,
     pub bridges: Arc<BridgeManager>,
     pub automation: Arc<AutomationEngine>,
+    pub rbac: kronos_rbac::RbacService,
 }

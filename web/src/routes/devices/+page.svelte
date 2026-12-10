@@ -1,373 +1,293 @@
 <script lang="ts">
-  import { goto } from '$app/navigation';
   import {
+    AreaChart,
+    Badge,
     Button,
-    Callout,
+    EntityTile,
     Input,
     Inspector,
+    KeyValue,
     PageHeader,
     Segmented,
     Slider,
     Status,
-    Switch,
-    Table,
-    registerHotkey,
-    type TableColumn,
-    type Tone
+    ThermostatDial,
+    type IconName,
+    type RailIconName
   } from '@aelytud/kronos-ui';
+  import { api } from '$lib/api/client.js';
+  import { session } from '$lib/state/session.svelte.js';
   import {
     getAreas,
     getDevices,
     getEntities,
-    getOverview,
-    refreshAll,
     sendCommand
   } from '$lib/state/home.svelte.js';
   import type { DeviceItem, EntityItem } from '$lib/types/homemanager.js';
 
-  type DeviceRow = DeviceItem & {
-    areaName: string;
-    primary: string;
-  } & Record<string, unknown>;
-
-  let filterText = $state('');
   let areaFilter = $state('all');
-  let protocolFilter = $state('all');
-  let selectedDeviceId = $state<string | null>(null);
-  let pendingEntity = $state<string | null>(null);
-
-  const sliderTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  let query = $state('');
+  let selectedEntityId = $state<string | null>(null);
+  let historyPoints = $state<number[]>([]);
+  let historyLabels = $state<string[]>([]);
 
   const areas = $derived(getAreas());
   const devices = $derived(getDevices());
   const entities = $derived(getEntities());
-  const overview = $derived(getOverview());
+  const canControl = $derived(session.can('devices.control'));
 
-  $effect(() => {
-    if (!selectedDeviceId && devices[0]) {
-      selectedDeviceId = devices[0].id;
-    }
-  });
+  const deviceById = $derived(new Map(devices.map((d) => [d.id, d])));
+  const areaById = $derived(new Map(areas.map((a) => [a.id, a])));
 
-  $effect(() => {
-    return () => {
-      for (const timer of sliderTimers.values()) clearTimeout(timer);
-      sliderTimers.clear();
-    };
-  });
+  const areaTabs = $derived([
+    { value: 'all', label: 'All rooms' },
+    ...areas.map((a) => ({ value: a.id, label: a.name }))
+  ]);
 
-  const areaMap = $derived.by(() => {
-    const m = new Map<string, string>();
-    for (const a of areas) m.set(a.id, a.name);
-    return m;
-  });
-
-  const filteredDevices = $derived.by(() => {
-    const q = filterText.trim().toLowerCase();
-    return devices.filter((d) => {
-      if (areaFilter !== 'all' && d.areaId !== areaFilter) return false;
-      if (protocolFilter !== 'all' && d.protocol !== protocolFilter) return false;
-      if (
-        q &&
-        !`${d.name} ${d.manufacturer} ${d.model} ${d.protocol} ${d.ieeeOrNodeId}`
-          .toLowerCase()
-          .includes(q)
-      ) {
-        return false;
-      }
-      return true;
+  const filteredEntities = $derived.by(() => {
+    const q = query.trim().toLowerCase();
+    return entities.filter((e) => {
+      if (areaFilter !== 'all' && e.areaId !== areaFilter) return false;
+      if (!q) return true;
+      return (
+        e.name.toLowerCase().includes(q) ||
+        e.id.toLowerCase().includes(q) ||
+        e.protocol.toLowerCase().includes(q)
+      );
     });
   });
 
-  const selectedDevice = $derived<DeviceItem | null>(
-    devices.find((d) => d.id === selectedDeviceId) || filteredDevices[0] || null
-  );
-
-  const deviceEntities = $derived<EntityItem[]>(
-    selectedDevice ? entities.filter((e) => e.deviceId === selectedDevice.id) : []
-  );
-
-  function primaryStateFor(deviceId: string): string {
-    const ents = entities.filter((e) => e.deviceId === deviceId);
-    const first = ents[0];
-    if (!first) return '–';
-    return first.unit ? `${first.state} ${first.unit}` : first.state;
-  }
-
-  const columns: TableColumn<DeviceRow>[] = [
-    { key: 'name', label: 'Name', sortable: true, render: nameCell },
-    { key: 'areaName', label: 'Area', muted: true, sortable: true },
-    { key: 'protocol', label: 'Protocol', mono: true, muted: true, sortable: true },
-    { key: 'model', label: 'Model', muted: true },
-    {
-      key: 'lqi',
-      label: 'LQI',
-      num: true,
-      muted: true,
-      sortable: true,
-      text: (r) => (r.lqi != null ? r.lqi : '–')
-    },
-    { key: 'primary', label: 'State', mono: true },
-    { key: 'status', label: 'Status', width: '110px', sortable: true, render: statusCell }
-  ];
-
-  const tableRows = $derived<DeviceRow[]>(
-    filteredDevices.map((d) => ({
-      ...d,
-      areaName: d.areaId ? areaMap.get(d.areaId) || d.areaId : 'Unassigned',
-      primary: primaryStateFor(d.id)
-    }))
-  );
-
-  function toneFor(status: string): Tone {
-    if (status === 'online') return 'success';
-    if (status === 'degraded' || status === 'pairing') return 'warning';
-    return 'danger';
-  }
-
-  $effect(() => {
-    const unsubs = [
-      registerHotkey(
-        'j',
-        () => {
-          const list = filteredDevices;
-          if (!list.length) return;
-          const idx = list.findIndex((d) => d.id === selectedDevice?.id);
-          selectedDeviceId = list[(idx + 1) % list.length]?.id ?? null;
-        },
-        { label: 'Next device', group: 'Navigation' }
-      ),
-      registerHotkey(
-        'k',
-        () => {
-          const list = filteredDevices;
-          if (!list.length) return;
-          const idx = list.findIndex((d) => d.id === selectedDevice?.id);
-          selectedDeviceId = list[(idx - 1 + list.length) % list.length]?.id ?? null;
-        },
-        { label: 'Previous device', group: 'Navigation' }
-      )
-    ];
-    return () => {
-      for (const off of unsubs) off();
-    };
+  const groupedByRoom = $derived.by(() => {
+    const groups = new Map<string, { label: string; entities: EntityItem[] }>();
+    for (const e of filteredEntities) {
+      const key = e.areaId ?? '_unassigned';
+      const label = areaById.get(key)?.name ?? 'Unassigned';
+      const entry = groups.get(key) ?? { label, entities: [] };
+      entry.entities.push(e);
+      groups.set(key, entry);
+    }
+    return [...groups.entries()];
   });
 
-  async function toggleEntity(ent: EntityItem, on: boolean): Promise<void> {
-    pendingEntity = ent.id;
-    try {
-      await sendCommand(ent.id, on ? 'turn_on' : 'turn_off');
-    } finally {
-      pendingEntity = null;
+  const selectedEntity = $derived(
+    entities.find((e) => e.id === selectedEntityId) ?? null
+  );
+  const selectedDevice = $derived<DeviceItem | null>(
+    selectedEntity ? deviceById.get(selectedEntity.deviceId) ?? null : null
+  );
+
+  $effect(() => {
+    if (!selectedEntity) {
+      historyPoints = [];
+      historyLabels = [];
+      return;
+    }
+    void api
+      .get<{ points: Array<{ recordedAt: string; numericValue?: number | null }> }>(
+        `/api/v1/entities/${selectedEntity.id}/history?range=24h`
+      )
+      .then((res) => {
+        historyPoints = res.points
+          .map((p) => p.numericValue ?? 0)
+          .slice(-48);
+        historyLabels = res.points
+          .slice(-48)
+          .map((p) => p.recordedAt.slice(11, 16));
+      })
+      .catch(() => {
+        historyPoints = [];
+      });
+  });
+
+  function entityIcon(e: EntityItem): IconName | RailIconName {
+    switch (e.domain) {
+      case 'light':
+        return 'lightbulb';
+      case 'switch':
+        return 'plug';
+      case 'fan':
+        return 'fan';
+      case 'cover':
+        return 'blinds';
+      case 'lock':
+        return e.state === 'locked' ? 'lock' : 'unlock';
+      case 'climate':
+        return 'thermometer';
+      case 'power':
+        return 'zap';
+      default:
+        return 'gauge';
     }
   }
 
-  function scheduleEntityNumeric(ent: EntityItem, val: number): void {
-    const existing = sliderTimers.get(ent.id);
-    if (existing) clearTimeout(existing);
-    sliderTimers.set(
-      ent.id,
-      setTimeout(() => {
-        sliderTimers.delete(ent.id);
-        const action =
-          ent.domain === 'climate'
-            ? 'set_temperature'
-            : ent.domain === 'cover'
-              ? 'set_position'
-              : 'set_brightness';
-        const key =
-          ent.domain === 'climate'
-            ? 'temperature'
-            : ent.domain === 'cover'
-              ? 'position'
-              : 'brightness';
-        void sendCommand(ent.id, action, { [key]: val });
-      }, 250)
-    );
+  function tileKind(e: EntityItem): 'toggle' | 'dimmer' | 'sensor' {
+    if (e.capabilities.includes('brightness')) return 'dimmer';
+    if (['light', 'switch', 'fan', 'lock', 'cover'].includes(e.domain)) return 'toggle';
+    return 'sensor';
   }
 
-  async function toggleLock(ent: EntityItem): Promise<void> {
-    const action = ent.state === 'locked' ? 'unlock' : 'lock';
-    await sendCommand(ent.id, action);
+  function isOn(e: EntityItem): boolean {
+    if (e.domain === 'lock') return e.state === 'locked';
+    if (e.domain === 'cover') return e.state === 'open';
+    return e.state === 'on';
+  }
+
+  async function toggleEntity(e: EntityItem, next: boolean): Promise<void> {
+    if (!canControl) return;
+    if (e.domain === 'lock') {
+      await sendCommand(e.id, next ? 'lock' : 'unlock');
+    } else if (e.domain === 'cover') {
+      await sendCommand(e.id, 'set_position', { position: next ? 100 : 0 });
+    } else {
+      await sendCommand(e.id, next ? 'turn_on' : 'turn_off');
+    }
   }
 </script>
-
-{#snippet nameCell(row: DeviceRow)}
-  <span class="u-name">{row.name}</span>
-{/snippet}
-
-{#snippet statusCell(row: DeviceRow)}
-  <Status tone={toneFor(row.status)}>{row.status}</Status>
-{/snippet}
 
 <div style="display: flex; flex: 1; min-width: 0; min-height: 0">
   <div class="u-main-col">
     <PageHeader
-      breadcrumbs={[{ label: 'Devices' }]}
+      breadcrumbs={[{ label: 'Home & Control' }]}
       title="Devices & entities"
+      description="Control lights, climate, blinds, locks, and sensors organized by room."
       meta={[
         { value: devices.length, label: 'devices' },
         { value: entities.length, label: 'entities' },
-        {
-          value: overview?.summary.degraded || 0,
-          label: 'degraded',
-          tone: (overview?.summary.degraded || 0) > 0 ? 'warning' : 'success'
-        }
+        { value: areas.length, label: 'rooms' }
       ]}
-    >
-      {#snippet actions()}
-        <Button icon="refresh" onclick={() => void refreshAll()}>Refresh</Button>
-        <Button variant="primary" shortcut="g b" onclick={() => void goto('/bridges')}>
-          Pair device
-        </Button>
-      {/snippet}
-    </PageHeader>
+    />
 
-    <div class="u-main-body">
-      <div class="u-toolbar">
-        <Input bind:value={filterText} icon="search" placeholder="Filter devices" hotkey="/" />
+    <div class="u-main-body" style="padding: 0 var(--space-6) var(--space-8); display: flex; flex-direction: column; gap: var(--space-5)">
+      <div style="display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; justify-content: space-between">
         <Segmented
-          bind:value={protocolFilter}
-          items={[
-            { value: 'all', label: 'All' },
-            { value: 'matter', label: 'Matter' },
-            { value: 'zigbee', label: 'Zigbee' },
-            { value: 'zwave', label: 'Z-Wave' },
-            { value: 'esphome', label: 'ESPHome' }
-          ]}
+          value={areaFilter}
+          items={areaTabs}
+          onchange={(v) => (areaFilter = v)}
         />
-        <span class="u-spacer"></span>
-        <Segmented
-          bind:value={areaFilter}
-          items={[
-            { value: 'all', label: 'All areas' },
-            ...areas.map((a) => ({ value: a.id, label: a.name }))
-          ]}
-        />
+        <div style="width: 260px">
+          <Input bind:value={query} placeholder="Filter entities or protocol…" icon="search" />
+        </div>
       </div>
 
-      <Table
-        {columns}
-        rows={tableRows}
-        selected={selectedDevice?.id ?? null}
-        defaultSort={{ key: 'name', dir: 'asc' }}
-        onrowclick={(row) => {
-          selectedDeviceId = row.id;
-        }}
-      />
+      {#each groupedByRoom as [roomId, group] (roomId)}
+        <section style="display: flex; flex-direction: column; gap: var(--space-3)">
+          <div style="display: flex; align-items: center; justify-content: space-between">
+            <h2 style="margin: 0; font-size: 14px; font-weight: 600">{group.label}</h2>
+            <Badge tone="neutral">{group.entities.length}</Badge>
+          </div>
+          <div class="h-room-grid">
+            {#each group.entities as entity (entity.id)}
+              <EntityTile
+                name={entity.name}
+                icon={entityIcon(entity)}
+                kind={tileKind(entity)}
+                on={isOn(entity)}
+                level={entity.numericValue ?? 0}
+                state={`${entity.state}${entity.unit ? ` ${entity.unit}` : ''}`}
+                area={entity.protocol}
+                unavailable={tileKind(entity) !== 'sensor' && !canControl}
+                ontoggle={(next) => void toggleEntity(entity, next)}
+                onlevel={(lvl) =>
+                  void (canControl && sendCommand(entity.id, 'set_brightness', { brightness: lvl }))}
+                onopen={() => (selectedEntityId = entity.id)}
+              />
+            {/each}
+          </div>
+        </section>
+      {/each}
     </div>
   </div>
 
-  {#if selectedDevice}
+  {#if selectedEntity}
     <Inspector
-      title={selectedDevice.name}
-      subtitle={`${selectedDevice.protocol} · ${selectedDevice.ieeeOrNodeId}`}
+      title={selectedEntity.name}
+      subtitle={`${selectedEntity.id} · ${selectedEntity.protocol}`}
+      key={selectedEntity.id}
+      onclose={() => (selectedEntityId = null)}
     >
       {#snippet status()}
-        <Status tone={toneFor(selectedDevice.status)}>{selectedDevice.status}</Status>
+        <Status tone={selectedDevice?.status === 'online' ? 'success' : 'warning'}>
+          {selectedDevice?.status ?? 'online'}
+        </Status>
       {/snippet}
 
-      {#if selectedDevice.status === 'degraded'}
-        <Callout tone="warning" word={`LQI ${selectedDevice.lqi ?? '–'}`}>
-          Weak mesh link detected. Check router placement in Topology.
-        </Callout>
-      {/if}
-
-      <section class="u-section">
-        <div class="u-section-head">
-          <h3 class="u-section-title">Controls</h3>
-        </div>
-        <div class="h-control-stack">
-          {#each deviceEntities as ent (ent.id)}
-            <div class="u-card">
-              <div class="u-card-row">
-                <span class="u-card-title">{ent.name}</span>
-                <span class="u-mono">{ent.state}{ent.unit ? ` ${ent.unit}` : ''}</span>
-              </div>
-              <span class="u-card-desc u-mono">{ent.id}</span>
-
-              {#if ent.capabilities.includes('on_off')}
-                <div style="margin-top: 8px">
-                  <Switch
-                    checked={ent.state === 'on'}
-                    disabled={pendingEntity === ent.id}
-                    label="Power"
-                    onchange={(on) => void toggleEntity(ent, on)}
-                  />
-                </div>
-              {/if}
-
-              {#if ent.capabilities.includes('brightness')}
-                <div style="margin-top: 8px">
-                  <Slider
-                    value={Number(ent.attributes?.brightness ?? ent.numericValue ?? 0)}
-                    label="Brightness"
-                    unit="%"
-                    min={0}
-                    max={100}
-                    onchange={(val) => scheduleEntityNumeric(ent, val)}
-                  />
-                </div>
-              {/if}
-
-              {#if ent.capabilities.includes('position')}
-                <div style="margin-top: 8px">
-                  <Slider
-                    value={Number(ent.attributes?.position ?? ent.numericValue ?? 0)}
-                    label="Position"
-                    unit="%"
-                    min={0}
-                    max={100}
-                    onchange={(val) => scheduleEntityNumeric(ent, val)}
-                  />
-                </div>
-              {/if}
-
-              {#if ent.capabilities.includes('temperature')}
-                <div style="margin-top: 8px">
-                  <Slider
-                    value={Number(ent.attributes?.target_temp ?? ent.numericValue ?? 21)}
-                    label="Target"
-                    unit="°C"
-                    min={15}
-                    max={28}
-                    step={0.5}
-                    onchange={(val) => scheduleEntityNumeric(ent, val)}
-                  />
-                </div>
-              {/if}
-
-              {#if ent.capabilities.includes('lock')}
-                <div style="margin-top: 8px">
-                  <Button size="sm" onclick={() => void toggleLock(ent)}>
-                    {ent.state === 'locked' ? 'Unlock door' : 'Lock door'}
-                  </Button>
-                </div>
-              {/if}
-            </div>
-          {/each}
-        </div>
-      </section>
-
-      <section class="u-section">
-        <div class="u-section-head">
-          <h3 class="u-section-title">Hardware</h3>
-        </div>
-        <dl class="u-kv">
-          <dt>Manufacturer</dt>
-          <dd>{selectedDevice.manufacturer}</dd>
-          <dt>Model</dt>
-          <dd>{selectedDevice.model}</dd>
-          <dt>Firmware</dt>
-          <dd class="is-mono">{selectedDevice.swVersion}</dd>
-          <dt>Bridge</dt>
-          <dd class="is-mono">{selectedDevice.bridgeId}</dd>
-          {#if selectedDevice.batteryPct != null}
-            <dt>Battery</dt>
-            <dd>{selectedDevice.batteryPct} %</dd>
+      <div style="display: flex; flex-direction: column; gap: var(--space-4)">
+        {#if selectedEntity.domain === 'climate'}
+          <ThermostatDial
+            target={selectedEntity.numericValue ?? 21}
+            current={entities.find((e) => e.id === 'sensor.office_temperature')?.numericValue ?? null}
+            unit="°C"
+            onchange={(t) =>
+              void (canControl && sendCommand(selectedEntity.id, 'set_temperature', { temperature: t }))}
+          />
+        {:else if selectedEntity.domain === 'cover'}
+          {#if canControl}
+            <Slider
+              label="Position (%)"
+              value={selectedEntity.numericValue ?? 0}
+              min={0}
+              max={100}
+              onchange={(pos) =>
+                void sendCommand(selectedEntity.id, 'set_position', { position: pos })}
+            />
           {/if}
-        </dl>
-      </section>
+        {:else if selectedEntity.capabilities.includes('brightness')}
+          {#if canControl}
+            <Slider
+              label="Brightness (%)"
+              value={selectedEntity.numericValue ?? 0}
+              min={0}
+              max={100}
+              onchange={(b) =>
+                void sendCommand(selectedEntity.id, 'set_brightness', { brightness: b })}
+            />
+          {/if}
+        {/if}
+
+        {#if selectedEntity.domain === 'lock'}
+          <div style="display: flex; gap: var(--space-2)">
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={!canControl}
+              onclick={() => void sendCommand(selectedEntity.id, 'lock')}
+            >
+              Lock
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={!canControl}
+              onclick={() => void sendCommand(selectedEntity.id, 'unlock')}
+            >
+              Unlock
+            </Button>
+          </div>
+        {/if}
+
+        <KeyValue
+          items={[
+            { label: 'State', value: `${selectedEntity.state}${selectedEntity.unit ? ` ${selectedEntity.unit}` : ''}` },
+            { label: 'Bridge', value: selectedEntity.bridgeId, mono: true },
+            { label: 'Manufacturer', value: selectedDevice?.manufacturer ?? '—' },
+            { label: 'Model', value: selectedDevice?.model ?? '—' },
+            { label: 'Address', value: selectedDevice?.ieeeOrNodeId ?? '—', mono: true },
+            { label: 'LQI', value: selectedDevice?.lqi != null ? `${selectedDevice.lqi}` : '—' }
+          ]}
+        />
+
+        {#if historyPoints.length > 1}
+          <AreaChart
+            label="24h trend"
+            series={[{ name: selectedEntity.name, data: historyPoints }]}
+            labels={historyLabels}
+            height={160}
+            fill
+            smooth
+            legend={false}
+          />
+        {/if}
+      </div>
     </Inspector>
   {/if}
 </div>

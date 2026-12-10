@@ -9,13 +9,14 @@ use homemanager_core::automation::AutomationEngine;
 use homemanager_core::bus::EventBus;
 use homemanager_core::config::Config;
 use homemanager_core::home::{HomeSchema, HomeStore};
+use homemanager_core::rbac::build_rbac_service;
 use homemanager_core::registry::StateRegistry;
-use homemanager_db::StateStore;
-use homemanager_db::StoreTokenVerifier;
 use homemanager_db::memory::MemoryStore;
 use homemanager_db::postgres::PostgresStore;
+use homemanager_db::{PostgresRbacStore, StateStore, StoreTokenVerifier};
 use homemanager_server::AppState;
 use kronos_config::{AppConfig as _, Source};
+use kronos_rbac::{FileRbacStore, RbacStore};
 use tracing::{info, warn};
 
 #[derive(Debug, Parser)]
@@ -100,17 +101,28 @@ async fn serve(source: Source) -> anyhow::Result<()> {
     let shutdown = kronos_http::shutdown_token();
     let server = kronos_http::Server::new(cfg.server.clone()).with_metrics(metrics);
 
-    let store: Arc<dyn StateStore> = if cfg.database.is_configured() {
-        let pool = kronos_db::connect(&cfg.database).await?;
-        kronos_db::migrate(&pool, &sqlx::migrate!("../../migrations"), &cfg.database).await?;
-        kronos_db::register_health(server.health(), pool.clone());
-        let pg = PostgresStore::new(pool).await?;
-        info!(backend = pg.backend_name(), "using PostgreSQL store");
-        Arc::new(pg)
-    } else {
-        warn!("no database.url configured: state and telemetry are kept in memory only");
-        Arc::new(MemoryStore::new())
-    };
+    let (store, rbac_store): (Arc<dyn StateStore>, Arc<dyn RbacStore>) =
+        if cfg.database.is_configured() {
+            let pool = kronos_db::connect(&cfg.database).await?;
+            kronos_db::migrate(&pool, &sqlx::migrate!("../../migrations"), &cfg.database).await?;
+            kronos_db::register_health(server.health(), pool.clone());
+            let pg = PostgresStore::new(pool.clone()).await?;
+            info!(backend = pg.backend_name(), "using PostgreSQL store");
+            (Arc::new(pg), Arc::new(PostgresRbacStore::new(pool)))
+        } else {
+            warn!("no database.url configured: state and telemetry are kept in memory only");
+            (
+                Arc::new(MemoryStore::new()),
+                Arc::new(FileRbacStore::open_or_fallback(
+                    cfg.home.dir.join("rbac-groups.json"),
+                )),
+            )
+        };
+
+    let rbac = build_rbac_service(rbac_store, &cfg);
+    rbac.ensure_defaults()
+        .await
+        .context("failed to initialize RBAC groups")?;
 
     let home = HomeStore::load_from_dir(&cfg.home.dir)
         .with_context(|| format!("cannot load home files from {}", cfg.home.dir.display()))?;
@@ -157,6 +169,7 @@ async fn serve(source: Source) -> anyhow::Result<()> {
 
     let auth = kronos_auth::Auth::builder(cfg.auth.clone(), &cfg.server)
         .api_tokens(Arc::new(StoreTokenVerifier(Arc::clone(&store))))
+        .permission_resolver(Arc::new(rbac.clone()))
         .build()
         .context("failed to initialize authentication")?;
     let state = AppState {
@@ -166,6 +179,7 @@ async fn serve(source: Source) -> anyhow::Result<()> {
         store,
         bridges,
         automation,
+        rbac,
     };
 
     server

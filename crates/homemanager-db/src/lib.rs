@@ -1,13 +1,16 @@
 pub mod memory;
 pub mod postgres;
+pub mod rbac;
 mod tokens;
 
+pub use rbac::PostgresRbacStore;
 pub use tokens::StoreTokenVerifier;
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use homemanager_core::energy::{DashboardLayout, EnergySample};
 use homemanager_core::model::{
     ApiTokenRecord, Area, AutomationRun, Device, Entity, HistoryPoint, HistoryRange, PowerTelemetry,
 };
@@ -42,6 +45,20 @@ pub trait StateStore: Send + Sync {
     async fn verify_api_token_hash(&self, token_hash: &str) -> Result<Option<ApiTokenRecord>>;
 
     async fn prune_old_history(&self, older_than: DateTime<Utc>) -> Result<u64>;
+
+    async fn record_energy_sample(&self, sample: &EnergySample) -> Result<()>;
+    async fn list_energy_samples(&self, since: DateTime<Utc>) -> Result<Vec<EnergySample>>;
+
+    async fn get_dashboard_layout(
+        &self,
+        subject: &str,
+        dashboard_id: &str,
+    ) -> Result<Option<DashboardLayout>>;
+    async fn save_dashboard_layout(
+        &self,
+        subject: &str,
+        layout: &DashboardLayout,
+    ) -> Result<DashboardLayout>;
 }
 
 #[cfg(test)]

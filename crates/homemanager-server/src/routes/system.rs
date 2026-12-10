@@ -4,6 +4,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use homemanager_core::model::HistoryRange;
+use homemanager_core::rbac::{PERM_HOME_READ, PERM_LOGS_READ};
 
 use kronos_auth::Principal;
 use kronos_http::ApiError;
@@ -40,10 +41,12 @@ pub async fn instance(_user: Principal, State(state): State<AppState>) -> Json<V
 }
 
 pub async fn overview(
-    _user: Principal,
+    user: Principal,
     State(state): State<AppState>,
     Query(q): Query<RangeQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    user.require_permission(PERM_HOME_READ)
+        .map_err(|e| ApiError::forbidden(e.to_string()))?;
     let range = HistoryRange::from_str_param(&q.range);
     let telemetry = state
         .store
@@ -167,10 +170,12 @@ pub async fn overview(
 }
 
 pub async fn logs(
-    _user: Principal,
+    user: Principal,
     State(state): State<AppState>,
     Query(q): Query<LogsQuery>,
-) -> Json<Value> {
+) -> Result<Json<Value>, ApiError> {
+    user.require_permission(PERM_LOGS_READ)
+        .map_err(|e| ApiError::forbidden(e.to_string()))?;
     let lines = state.registry.list_logs(q.limit.min(500)).await;
-    Json(json!({ "lines": lines }))
+    Ok(Json(json!({ "lines": lines })))
 }

@@ -1,11 +1,16 @@
+import { pushToast } from '@aelytud/kronos-ui';
 import { api } from '../api/client.js';
+import { homeApi } from '../api/homemanager.js';
 import { session } from './session.svelte.js';
 import type {
   AreaItem,
   AutomationItem,
   AutomationRunItem,
   BridgeItem,
+  DashboardLayoutResponse,
+  DashboardWidgetDto,
   DeviceItem,
+  EnergyDashboard,
   EntityItem,
   LogLineItem,
   OverviewResponse,
@@ -22,39 +27,82 @@ let runs = $state<AutomationRunItem[]>([]);
 let scenes = $state<SceneItem[]>([]);
 let logs = $state<LogLineItem[]>([]);
 let overview = $state<OverviewResponse | null>(null);
+let energy = $state<EnergyDashboard | null>(null);
+let dashboard = $state<DashboardLayoutResponse | null>(null);
 let topology = $state<TopologyGraph>({ zones: [], nodes: [], links: [] });
 let wsConnected = $state(false);
-
 let socket: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
 export async function refreshAll(range = '24h'): Promise<void> {
-  const [a, d, e, b, au, r, sc, lg, ov, tp] = await Promise.all([
-    api.get<{ areas: AreaItem[] }>('/areas'),
-    api.get<{ devices: DeviceItem[] }>('/devices'),
-    api.get<{ entities: EntityItem[] }>('/entities'),
-    api.get<{ bridges: BridgeItem[] }>('/bridges'),
-    api.get<{ automations: AutomationItem[] }>('/automations'),
-    api.get<{ runs: AutomationRunItem[] }>('/automations/runs'),
-    api.get<{ scenes: SceneItem[] }>('/scenes'),
-    api.get<{ lines: LogLineItem[] }>('/logs'),
-    api.get<OverviewResponse>(`/overview?range=${encodeURIComponent(range)}`),
-    api.get<{ topology: TopologyGraph }>('/topology')
-  ]);
-  areas = a.areas;
-  devices = d.devices;
-  entities = e.entities;
-  bridges = b.bridges;
-  automations = au.automations;
-  runs = r.runs;
-  scenes = sc.scenes;
-  logs = lg.lines;
-  overview = ov;
-  topology = tp.topology;
+  const canHome = session.can('home.read');
+  const canEnergy = session.can('energy.read');
+  const canDevices = session.can('devices.read');
+  const canAuto = session.can('automations.read');
+  const canBridges = session.can('bridges.read');
+  const canLogs = session.can('logs.read');
+
+  const tasks: Promise<unknown>[] = [];
+  if (canHome) {
+    tasks.push(
+      api.get<OverviewResponse>(`/api/v1/overview?range=${range}`).then((r) => (overview = r)),
+      homeApi.getHomeDashboard().then((r) => (dashboard = r))
+    );
+  }
+  if (canEnergy) {
+    tasks.push(homeApi.getEnergy('day').then((r) => (energy = r)));
+  }
+  if (canDevices) {
+    tasks.push(
+      api.get<{ areas: AreaItem[] }>('/api/v1/areas').then((r) => (areas = r.areas)),
+      api.get<{ devices: DeviceItem[] }>('/api/v1/devices').then((r) => (devices = r.devices)),
+      api.get<{ entities: EntityItem[] }>('/api/v1/entities').then((r) => (entities = r.entities))
+    );
+  }
+  if (canBridges) {
+    tasks.push(
+      api.get<{ bridges: BridgeItem[] }>('/api/v1/bridges').then((r) => (bridges = r.bridges)),
+      api.get<{ topology: TopologyGraph }>('/api/v1/topology').then((r) => (topology = r.topology))
+    );
+  }
+  if (canAuto) {
+    tasks.push(
+      api
+        .get<{ automations: AutomationItem[] }>('/api/v1/automations')
+        .then((r) => (automations = r.automations)),
+      api
+        .get<{ runs: AutomationRunItem[] }>('/api/v1/automations/runs')
+        .then((r) => (runs = r.runs)),
+      api.get<{ scenes: SceneItem[] }>('/api/v1/scenes').then((r) => (scenes = r.scenes))
+    );
+  }
+  if (canLogs) {
+    tasks.push(api.get<{ lines: LogLineItem[] }>('/api/v1/logs?limit=250').then((r) => (logs = r.lines)));
+  }
+  await Promise.allSettled(tasks);
 }
 
 export async function refreshOverview(range = '24h'): Promise<void> {
-  overview = await api.get<OverviewResponse>(`/overview?range=${encodeURIComponent(range)}`);
+  if (!session.can('home.read')) return;
+  overview = await api.get<OverviewResponse>(`/api/v1/overview?range=${range}`);
+}
+
+export async function refreshEnergy(range: 'day' | 'week' | 'month' = 'day'): Promise<EnergyDashboard | null> {
+  if (!session.can('energy.read')) return null;
+  energy = await homeApi.getEnergy(range);
+  return energy;
+}
+
+export async function saveHomeDashboard(widgets: DashboardWidgetDto[]): Promise<DashboardLayoutResponse> {
+  const next = await homeApi.saveHomeDashboard(widgets);
+  dashboard = next;
+  return next;
+}
+
+export async function resetHomeDashboard(): Promise<DashboardLayoutResponse> {
+  const next = await homeApi.resetHomeDashboard();
+  dashboard = next;
+  return next;
 }
 
 export async function sendCommand(
@@ -62,40 +110,78 @@ export async function sendCommand(
   action: string,
   params: Record<string, unknown> = {}
 ): Promise<EntityItem> {
-  const res = await api.post<{ entity: EntityItem }>(
-    `/entities/${encodeURIComponent(entityId)}/command`,
-    { action, params }
-  );
-  const idx = entities.findIndex((e) => e.id === res.entity.id);
-  if (idx >= 0) {
-    entities[idx] = res.entity;
-  }
+  const res = await api.post<{ entity: EntityItem }>(`/api/v1/entities/${entityId}/command`, {
+    action,
+    params
+  });
+  entities = entities.map((e) => (e.id === res.entity.id ? res.entity : e));
   return res.entity;
 }
 
 export async function activateScene(sceneId: string): Promise<void> {
-  await api.post(`/scenes/${encodeURIComponent(sceneId)}/activate`);
-  const res = await api.get<{ entities: EntityItem[] }>('/entities');
-  entities = res.entities;
+  await api.post(`/api/v1/scenes/${sceneId}/activate`, {});
+  pushToast({ title: `Activated scene ${sceneId}`, tone: 'success' });
 }
 
 export async function toggleAutomation(id: string, enabled: boolean): Promise<void> {
-  const res = await api.post<{ automation: AutomationItem }>(
-    `/automations/${encodeURIComponent(id)}/toggle`,
-    { enabled }
-  );
-  const idx = automations.findIndex((a) => a.id === id);
-  if (idx >= 0) {
-    automations[idx] = res.automation;
-  }
+  const res = await api.post<{ automation: AutomationItem }>(`/api/v1/automations/${id}/toggle`, {
+    enabled
+  });
+  automations = automations.map((a) => (a.id === id ? res.automation : a));
 }
 
 export async function triggerAutomation(id: string): Promise<AutomationRunItem> {
-  const res = await api.post<{ run: AutomationRunItem }>(
-    `/automations/${encodeURIComponent(id)}/trigger`
-  );
+  const res = await api.post<{ run: AutomationRunItem }>(`/api/v1/automations/${id}/trigger`, {});
   runs = [res.run, ...runs].slice(0, 50);
+  pushToast({ title: `Triggered ${res.run.automationName}`, tone: 'info' });
   return res.run;
+}
+
+export async function saveAutomation(auto: AutomationItem, isNew: boolean): Promise<AutomationItem> {
+  const res = isNew
+    ? await homeApi.createAutomation(auto)
+    : await homeApi.updateAutomation(auto.id, auto);
+  if (isNew) {
+    automations = [...automations, res.automation];
+  } else {
+    automations = automations.map((a) => (a.id === res.automation.id ? res.automation : a));
+  }
+  return res.automation;
+}
+
+export async function removeAutomation(id: string): Promise<void> {
+  await homeApi.deleteAutomation(id);
+  automations = automations.filter((a) => a.id !== id);
+}
+
+export async function saveScene(scene: SceneItem, isNew: boolean): Promise<SceneItem> {
+  const res = isNew ? await homeApi.createScene(scene) : await homeApi.updateScene(scene.id, scene);
+  if (isNew) {
+    scenes = [...scenes, res.scene];
+  } else {
+    scenes = scenes.map((s) => (s.id === res.scene.id ? res.scene : s));
+  }
+  return res.scene;
+}
+
+export async function removeScene(id: string): Promise<void> {
+  await homeApi.deleteScene(id);
+  scenes = scenes.filter((s) => s.id !== id);
+}
+
+export async function saveArea(area: AreaItem, isNew: boolean): Promise<AreaItem> {
+  const res = isNew ? await homeApi.createArea(area) : await homeApi.updateArea(area.id, area);
+  if (isNew) {
+    areas = [...areas, res.area];
+  } else {
+    areas = areas.map((a) => (a.id === res.area.id ? res.area : a));
+  }
+  return res.area;
+}
+
+export async function removeArea(id: string): Promise<void> {
+  await homeApi.deleteArea(id);
+  areas = areas.filter((a) => a.id !== id);
 }
 
 export interface PairingResult {
@@ -106,13 +192,13 @@ export interface PairingResult {
 
 export async function startPairing(
   bridgeId: string,
-  code?: string,
-  durationSec?: number
-): Promise<{ pairing: PairingResult }> {
-  return await api.post<{ pairing: PairingResult }>(
-    `/bridges/${encodeURIComponent(bridgeId)}/pair`,
-    { code: code || null, durationSec: durationSec || 120 }
-  );
+  params: Record<string, unknown> = {}
+): Promise<PairingResult> {
+  const res = await api.post<{ pairing: PairingResult }>(`/api/v1/bridges/${bridgeId}/pair`, {
+    params,
+    durationSec: 120
+  });
+  return res.pairing;
 }
 
 export function disconnectWs(): void {
@@ -120,72 +206,71 @@ export function disconnectWs(): void {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
   }
-  socket?.close();
-  socket = null;
+  if (socket) {
+    socket.onclose = null;
+    socket.close();
+    socket = null;
+  }
   wsConnected = false;
 }
 
 export function connectWs(): void {
-  if (typeof window === 'undefined' || socket) return;
-  // Same origin: the session cookie authenticates the upgrade.
-  const url = new URL(api.url('/ws'), location.href);
-  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-  const ws = new WebSocket(url);
+  if (typeof window === 'undefined' || !session.can('home.read')) return;
+  if (socket) return;
+
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(`${proto}//${window.location.host}/api/v1/ws`);
+  socket = ws;
+
   ws.onopen = () => {
     wsConnected = true;
   };
+
   ws.onclose = () => {
     wsConnected = false;
     socket = null;
-    if (!reconnectTimer && session.user) {
-      reconnectTimer = setTimeout(() => {
-        reconnectTimer = null;
-        connectWs();
-      }, 3000);
-    }
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      connectWs();
+    }, 3000);
   };
+
   ws.onmessage = (ev) => {
     try {
-      const msg = JSON.parse(String(ev.data)) as {
-        type?: string;
+      const msg = JSON.parse(ev.data) as {
+        type: string;
         entity?: EntityItem;
+        device?: DeviceItem;
         bridge?: BridgeItem;
-        entry?: LogLineItem;
         run?: AutomationRunItem;
+        entry?: LogLineItem;
       };
       if (msg.type === 'state_changed' && msg.entity) {
-        const idx = entities.findIndex((e) => e.id === msg.entity?.id);
-        if (idx >= 0) {
-          entities[idx] = msg.entity;
-        } else {
-          entities = [...entities, msg.entity];
-        }
-        if (msg.entity.id === 'sensor.home_power' && overview && msg.entity.numericValue != null) {
-          overview = {
-            ...overview,
-            telemetry: {
-              ...overview.telemetry,
-              currentPowerW: msg.entity.numericValue
-            }
-          };
-        }
+        const next = msg.entity;
+        entities = entities.some((e) => e.id === next.id)
+          ? entities.map((e) => (e.id === next.id ? next : e))
+          : [...entities, next];
+      } else if (msg.type === 'device_updated' && msg.device) {
+        const next = msg.device;
+        devices = devices.some((d) => d.id === next.id)
+          ? devices.map((d) => (d.id === next.id ? next : d))
+          : [...devices, next];
       } else if (msg.type === 'bridge_status' && msg.bridge) {
-        const idx = bridges.findIndex((b) => b.id === msg.bridge?.id);
-        if (idx >= 0) {
-          bridges[idx] = msg.bridge;
-        } else {
-          bridges = [...bridges, msg.bridge];
-        }
-      } else if (msg.type === 'log_event' && msg.entry) {
-        logs = [...logs.slice(-499), msg.entry];
+        const next = msg.bridge;
+        bridges = bridges.some((b) => b.id === next.id)
+          ? bridges.map((b) => (b.id === next.id ? next : b))
+          : [...bridges, next];
       } else if (msg.type === 'automation_triggered' && msg.run) {
         runs = [msg.run, ...runs].slice(0, 50);
+      } else if (msg.type === 'log_event' && msg.entry) {
+        logs = [...logs.slice(-249), msg.entry];
+      } else if (msg.type === 'config_reloaded') {
+        void refreshAll();
       }
     } catch {
-      // ignore malformed frame
+      // Ignore malformed frames
     }
   };
-  socket = ws;
 }
 
 export function getAreas(): AreaItem[] {
@@ -214,6 +299,12 @@ export function getLogs(): LogLineItem[] {
 }
 export function getOverview(): OverviewResponse | null {
   return overview;
+}
+export function getEnergy(): EnergyDashboard | null {
+  return energy;
+}
+export function getDashboard(): DashboardLayoutResponse | null {
+  return dashboard;
 }
 export function getTopology(): TopologyGraph {
   return topology;

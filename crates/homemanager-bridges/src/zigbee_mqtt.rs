@@ -459,7 +459,12 @@ pub fn parse_ha_discovery(topic: &str, cfg: &Value) -> Option<(Device, Entity, O
             .get("unit_of_measurement")
             .and_then(|v| v.as_str())
             .map(String::from),
-        attributes: json!({ "state_topic": cfg.get("state_topic") }),
+        attributes: json!({
+            "state_topic": cfg.get("state_topic"),
+            "device_class": cfg.get("device_class"),
+            "state_class": cfg.get("state_class"),
+            "entity_category": cfg.get("entity_category"),
+        }),
         capabilities: if cfg.get("command_topic").is_some() {
             vec!["on_off".to_string()]
         } else {

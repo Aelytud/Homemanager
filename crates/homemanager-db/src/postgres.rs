@@ -4,6 +4,7 @@ use sqlx::{PgPool, Row};
 
 use uuid::Uuid;
 
+use homemanager_core::energy::{DashboardLayout, DashboardWidget, EnergySample};
 use homemanager_core::model::{
     ApiTokenRecord, Area, AreaBar, AutomationRun, Device, Entity, HistoryPoint, HistoryRange,
     HourlyBar, PowerTelemetry,
@@ -32,6 +33,10 @@ impl PostgresStore {
 
     pub fn has_timescale(&self) -> bool {
         self.has_timescale
+    }
+
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
     }
 }
 
@@ -386,6 +391,97 @@ impl StateStore for PostgresStore {
             .execute(&self.pool)
             .await?;
         Ok(res.rows_affected())
+    }
+
+    async fn record_energy_sample(&self, sample: &EnergySample) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO energy_samples
+               (recorded_at, solar_w, home_w, grid_import_w, grid_export_w, battery_charge_w, battery_discharge_w, battery_soc_pct)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        )
+        .bind(sample.recorded_at)
+        .bind(sample.solar_w)
+        .bind(sample.home_w)
+        .bind(sample.grid_import_w)
+        .bind(sample.grid_export_w)
+        .bind(sample.battery_charge_w)
+        .bind(sample.battery_discharge_w)
+        .bind(sample.battery_soc_pct)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn list_energy_samples(&self, since: DateTime<Utc>) -> Result<Vec<EnergySample>> {
+        let rows = sqlx::query(
+            "SELECT recorded_at, solar_w, home_w, grid_import_w, grid_export_w,
+                    battery_charge_w, battery_discharge_w, battery_soc_pct
+             FROM energy_samples
+             WHERE recorded_at >= $1
+             ORDER BY recorded_at ASC
+             LIMIT 10000",
+        )
+        .bind(since)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| EnergySample {
+                recorded_at: r.get("recorded_at"),
+                solar_w: r.get("solar_w"),
+                home_w: r.get("home_w"),
+                grid_import_w: r.get("grid_import_w"),
+                grid_export_w: r.get("grid_export_w"),
+                battery_charge_w: r.get("battery_charge_w"),
+                battery_discharge_w: r.get("battery_discharge_w"),
+                battery_soc_pct: r.get("battery_soc_pct"),
+            })
+            .collect())
+    }
+
+    async fn get_dashboard_layout(
+        &self,
+        subject: &str,
+        dashboard_id: &str,
+    ) -> Result<Option<DashboardLayout>> {
+        let row = sqlx::query(
+            "SELECT layout, updated_at FROM dashboard_layouts WHERE subject = $1 AND dashboard_id = $2",
+        )
+        .bind(subject)
+        .bind(dashboard_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(r) = row else {
+            return Ok(None);
+        };
+        let widgets: Vec<DashboardWidget> = serde_json::from_value(r.get("layout"))?;
+        Ok(Some(DashboardLayout {
+            dashboard_id: dashboard_id.to_string(),
+            widgets,
+            updated_at: r.get("updated_at"),
+        }))
+    }
+
+    async fn save_dashboard_layout(
+        &self,
+        subject: &str,
+        layout: &DashboardLayout,
+    ) -> Result<DashboardLayout> {
+        let json_layout = serde_json::to_value(&layout.widgets)?;
+        sqlx::query(
+            "INSERT INTO dashboard_layouts (subject, dashboard_id, layout, updated_at)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (subject, dashboard_id) DO UPDATE SET
+               layout = EXCLUDED.layout,
+               updated_at = EXCLUDED.updated_at",
+        )
+        .bind(subject)
+        .bind(&layout.dashboard_id)
+        .bind(json_layout)
+        .bind(layout.updated_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(layout.clone())
     }
 }
 

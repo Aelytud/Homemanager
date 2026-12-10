@@ -1,20 +1,27 @@
 import type {
-  BarDatum,
-  BarListItem,
+  KpiItem,
   LogLine,
   MetricItem,
   TimelineItem,
   Tone,
   TopoLink,
-  TopoNodeKind,
-  TopoZone,
-  UptimeDay
+  TopoNodeKind
 } from '@aelytud/kronos-ui';
 
 export type Protocol = 'matter' | 'zigbee' | 'zwave' | 'esphome' | 'mqtt' | 'virtual';
 export type DeviceStatus = 'online' | 'degraded' | 'offline' | 'pairing';
+export type Domain =
+  | 'light'
+  | 'switch'
+  | 'sensor'
+  | 'binary_sensor'
+  | 'climate'
+  | 'cover'
+  | 'lock'
+  | 'fan'
+  | 'power'
+  | 'scene';
 
-/** `GET /api/v1/instance` */
 export interface InstanceInfo {
   name: string;
   subtitle: string;
@@ -23,15 +30,16 @@ export interface InstanceInfo {
 
 export interface ApiTokenItem {
   id: string;
+  subject: string;
   username: string;
+  displayName?: string | null;
+  groups: string[];
   name: string;
   tokenPrefix: string;
   lastUsedAt?: string | null;
   createdAt: string;
 }
 
-// Areas, automations and scenes are returned in the format of their YAML files (snake_case
-// keys such as `entity_id`); everything else is camelCase API JSON.
 export interface AreaItem {
   id: string;
   name: string;
@@ -53,6 +61,7 @@ export interface DeviceItem {
   lqi?: number | null;
   batteryPct?: number | null;
   lastSeen: string;
+  metadata: Record<string, unknown>;
 }
 
 export interface EntityItem {
@@ -62,7 +71,7 @@ export interface EntityItem {
   bridgeId: string;
   protocol: Protocol;
   name: string;
-  domain: string;
+  domain: Domain;
   state: string;
   numericValue?: number | null;
   unit?: string | null;
@@ -87,14 +96,31 @@ export interface BridgeItem {
   lastUpdated: string;
 }
 
+export type TriggerDef =
+  | { type: 'state'; entity_id: string; from?: string | null; to: string }
+  | { type: 'numeric_state'; entity_id: string; above?: number | null; below?: number | null }
+  | { type: 'time'; at: string }
+  | { type: 'event'; event_type: string; match?: Record<string, unknown> };
+
+export type ConditionDef =
+  | { type: 'state'; entity_id: string; is: string }
+  | { type: 'numeric_state'; entity_id: string; above?: number | null; below?: number | null }
+  | { type: 'time_range'; after: string; before: string };
+
+export type ActionDef =
+  | { type: 'call_service'; entity_id: string; action: string; params?: Record<string, unknown> }
+  | { type: 'activate_scene'; scene_id: string }
+  | { type: 'delay'; seconds: number }
+  | { type: 'log'; level: string; message: string };
+
 export interface AutomationItem {
   id: string;
   name: string;
   description: string;
   enabled: boolean;
-  triggers: unknown[];
-  conditions: unknown[];
-  actions: unknown[];
+  triggers: TriggerDef[];
+  conditions: ConditionDef[];
+  actions: ActionDef[];
 }
 
 export interface AutomationRunItem {
@@ -107,17 +133,24 @@ export interface AutomationRunItem {
   executedAt: string;
 }
 
+export interface SceneEntityTarget {
+  entity_id: string;
+  action: string;
+  params?: Record<string, unknown>;
+}
+
 export interface SceneItem {
   id: string;
   name: string;
   description: string;
-  entities: Array<{ entity_id: string; action: string; params: Record<string, unknown> }>;
+  entities: SceneEntityTarget[];
 }
 
 export interface LogLineItem {
   id: number;
   time: string;
-  level: 'debug' | 'info' | 'warn' | 'error';
+  timestamp: string;
+  level: string;
   source: string;
   msg: string;
 }
@@ -128,12 +161,13 @@ export interface TimelineEntry {
   actor?: string | null;
   detail?: string | null;
   meta?: string | null;
-  tone?: Tone | null;
-  live?: boolean;
+  tone?: string | null;
+  live: boolean;
 }
 
 export interface OverviewResponse {
   summary: {
+    onlineDevices: number;
     devices: number;
     entities: number;
     degraded: number;
@@ -142,19 +176,85 @@ export interface OverviewResponse {
     scenes: number;
     storage: string;
   };
+  kpis?: KpiItem[];
   telemetry: {
     labels: string[];
     currentW: number[];
     yesterdayW: number[];
-    hourlyKwh: BarDatum[];
-    byArea: BarListItem[];
+    hourlyKwh: Array<{ label: string; tip: string; value: number }>;
+    byArea: Array<{ label: string; value: number; display: string }>;
     currentPowerW: number;
     energyTodayKwh: number;
     energyDeltaPct: number;
   };
   keyMetrics: MetricItem[];
-  uptime: Array<{ id: string; label: string; percent: string; days: UptimeDay[] }>;
+  uptime: Array<'up' | 'degraded' | 'down' | 'none'>;
   timeline: TimelineEntry[];
+}
+
+export interface EnergyFlow {
+  solarW: number;
+  homeW: number;
+  gridImportW: number;
+  gridExportW: number;
+  batteryChargeW: number;
+  batteryDischargeW: number;
+  batterySocPct: number | null;
+  hasBattery: boolean;
+}
+
+export interface EnergyTotals {
+  solarKwh: number;
+  homeKwh: number;
+  gridImportKwh: number;
+  gridExportKwh: number;
+  batteryChargedKwh: number;
+  batteryDischargedKwh: number;
+  selfConsumptionPct: number;
+  selfSufficiencyPct: number;
+}
+
+export interface EnergyBucket {
+  label: string;
+  tip: string;
+  solarKwh: number;
+  gridImportKwh: number;
+  gridExportKwh: number;
+  batteryChargeKwh: number;
+  batteryDischargeKwh: number;
+  homeKwh: number;
+}
+
+export interface EnergyDeviceBreakdown {
+  entityId: string;
+  name: string;
+  area: string;
+  powerW: number;
+  energyKwh: number;
+  sharePct: number;
+}
+
+export interface EnergyDashboard {
+  range: 'day' | 'week' | 'month';
+  flow: EnergyFlow;
+  totals: EnergyTotals;
+  buckets: EnergyBucket[];
+  byDevice: EnergyDeviceBreakdown[];
+  updatedAt: string;
+}
+
+export interface DashboardWidgetDto {
+  id: string;
+  kind: string;
+  title: string;
+  span: number;
+  config: Record<string, unknown>;
+}
+
+export interface DashboardLayoutResponse {
+  dashboardId: string;
+  widgets: DashboardWidgetDto[];
+  updatedAt: string;
 }
 
 export interface RawTopoNode {
@@ -175,7 +275,7 @@ export interface RawTopoNode {
 export interface RawTopoLink {
   from: string;
   to: string;
-  points: [number, number][];
+  points: Array<[number, number]>;
   speed: string;
   state: string;
   label?: string | null;
@@ -185,40 +285,22 @@ export interface RawTopoLink {
 }
 
 export interface TopologyGraph {
-  zones: TopoZone[];
+  zones: Array<{ x: number; y: number; w: number; h: number; label: string }>;
   nodes: RawTopoNode[];
   links: RawTopoLink[];
 }
 
-const VALID_TOPO_KINDS = new Set<TopoNodeKind>([
-  'cloud',
-  'firewall',
-  'switch',
-  'server',
-  'nas',
-  'cluster',
-  'gpu'
-]);
-
 export function toTopoNodeKind(kind: string): TopoNodeKind {
-  return VALID_TOPO_KINDS.has(kind as TopoNodeKind) ? (kind as TopoNodeKind) : 'server';
+  return kind as TopoNodeKind;
 }
 
 export function toTopoLink(link: RawTopoLink): TopoLink {
-  const speed =
-    link.speed === '10g' || link.speed === '1g' || link.speed === 'virtual'
-      ? link.speed
-      : '1g';
-  const state =
-    link.state === 'active' || link.state === 'idle' || link.state === 'degraded'
-      ? link.state
-      : 'active';
   return {
     from: link.from,
     to: link.to,
     points: link.points,
-    speed,
-    state,
+    speed: link.speed as TopoLink['speed'],
+    state: link.state as TopoLink['state'],
     label: link.label ?? undefined,
     ports: link.ports,
     rate: link.rate,
@@ -233,7 +315,7 @@ export function toTimelineItems(entries: TimelineEntry[]): TimelineItem[] {
     actor: e.actor ?? undefined,
     detail: e.detail ?? undefined,
     meta: e.meta ?? undefined,
-    tone: e.tone ?? undefined,
+    tone: (e.tone as Tone) ?? undefined,
     live: e.live
   }));
 }
@@ -242,7 +324,7 @@ export function toLogLines(lines: LogLineItem[]): LogLine[] {
   return lines.map((l) => ({
     id: l.id,
     time: l.time,
-    level: l.level,
+    level: l.level as LogLine['level'],
     source: l.source,
     msg: l.msg
   }));

@@ -48,26 +48,6 @@
   gap: var(--space-4);
 }
 
-.h-yaml-editor {
-  width: 100%;
-  min-height: 420px;
-  padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--control-border);
-  border-radius: var(--radius-md);
-  background: var(--bg-200);
-  color: var(--ink);
-  font-family: var(--font-mono);
-  font-size: 13px;
-  line-height: 20px;
-  resize: vertical;
-  tab-size: 2;
-}
-
-.h-yaml-editor:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-}
-
 .h-scene-strip {
   display: flex;
   flex-wrap: wrap;
@@ -82,10 +62,10 @@
 }
 
 .h-settings-body {
-  padding: 0 var(--space-6);
+  padding: 0 var(--space-6) var(--space-8);
   display: flex;
   flex-direction: column;
-  gap: 40px;
+  gap: 28px;
 }
 
 .h-settings-row {
@@ -98,24 +78,58 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
-  max-width: 480px;
+  max-width: 560px;
 }
 
-.h-settings-foot {
-  display: flex;
-  justify-content: flex-end;
+.h-energy-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(260px, 1fr);
+  gap: var(--space-4);
+  align-items: stretch;
+}
+
+.h-energy-gauges {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.h-room-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--space-3);
+}
+
+.h-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.h-rule-row {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr) auto;
   gap: var(--space-2);
-  padding: var(--space-6);
-  margin-top: var(--space-4);
-  border-top: 1px solid var(--line);
+  align-items: end;
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-100);
 }
 
-@media (max-width: 980px) {
+@media (max-width: 960px) {
   .h-login-grid {
     grid-template-columns: 1fr;
   }
-  .h-settings-row {
+  .h-login-right {
+    display: none;
+  }
+  .h-energy-hero {
     grid-template-columns: 1fr;
-    gap: var(--space-4);
+  }
+  .h-settings-row,
+  .h-form-grid,
+  .h-rule-row {
+    grid-template-columns: 1fr;
   }
 }

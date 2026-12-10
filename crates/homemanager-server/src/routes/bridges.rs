@@ -3,23 +3,31 @@ use axum::extract::{Path, State};
 use serde_json::{Value, json};
 
 use homemanager_core::model::PairingRequest;
+use homemanager_core::rbac::{PERM_BRIDGES_MANAGE, PERM_BRIDGES_READ};
 
-use kronos_auth::{Admin, Principal};
+use kronos_auth::Principal;
 use kronos_http::ApiError;
 
 use crate::state::AppState;
 
-pub async fn list_bridges(_user: Principal, State(state): State<AppState>) -> Json<Value> {
+pub async fn list_bridges(
+    user: Principal,
+    State(state): State<AppState>,
+) -> Result<Json<Value>, ApiError> {
+    user.require_permission(PERM_BRIDGES_READ)
+        .map_err(|e| ApiError::forbidden(e.to_string()))?;
     let bridges = state.registry.list_bridges().await;
-    Json(json!({ "bridges": bridges }))
+    Ok(Json(json!({ "bridges": bridges })))
 }
 
 pub async fn pair_bridge(
-    _admin: Admin,
+    user: Principal,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(req): Json<PairingRequest>,
 ) -> Result<Json<Value>, ApiError> {
+    user.require_permission(PERM_BRIDGES_MANAGE)
+        .map_err(|e| ApiError::forbidden(e.to_string()))?;
     let resp = state
         .bridges
         .start_pairing(&id, req)
@@ -32,7 +40,12 @@ pub async fn pair_bridge(
     Ok(Json(json!({ "pairing": resp })))
 }
 
-pub async fn get_topology(_user: Principal, State(state): State<AppState>) -> Json<Value> {
+pub async fn get_topology(
+    user: Principal,
+    State(state): State<AppState>,
+) -> Result<Json<Value>, ApiError> {
+    user.require_permission(PERM_BRIDGES_READ)
+        .map_err(|e| ApiError::forbidden(e.to_string()))?;
     let topology = state.registry.merged_topology().await;
-    Json(json!({ "topology": topology }))
+    Ok(Json(json!({ "topology": topology })))
 }
