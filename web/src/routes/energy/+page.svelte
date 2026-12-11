@@ -2,23 +2,32 @@
   import {
     AreaChart,
     BarChart,
-    BarList,
+    BarGauge,
     Card,
+    ChartPanel,
     EnergyFlowDiagram,
     Gauge,
     KpiStrip,
     PageHeader,
-    Segmented,
+    TimeRangePicker,
     type AreaSeries,
     type BarDatum,
-    type BarListItem,
+    type BarGaugeItem,
     type BarStack,
-    type KpiItem
+    type KpiItem,
+    type RangeOption
   } from '@aelytud/kronos-ui';
   import { getEnergy, getOverview, refreshEnergy } from '$lib/state/home.svelte.js';
 
   let range = $state<'day' | 'week' | 'month'>('day');
+  let refreshSec = $state(30);
   let loading = $state(false);
+
+  const rangeOptions: RangeOption[] = [
+    { value: 'day', label: 'Today (24 h)', short: 'Today', shortcut: '1' },
+    { value: 'week', label: 'Last 7 days', short: '7 d', shortcut: '2' },
+    { value: 'month', label: 'Last 30 days', short: '30 d', shortcut: '3' }
+  ];
 
   const energy = $derived(getEnergy());
   const overview = $derived(getOverview());
@@ -36,8 +45,16 @@
 
   $effect(() => {
     if (!energy) {
-      void refreshEnergy(range);
+      void selectRange(range);
     }
+  });
+
+  $effect(() => {
+    if (refreshSec <= 0) return;
+    const timer = setInterval(() => {
+      void selectRange(range);
+    }, refreshSec * 1000);
+    return () => clearInterval(timer);
   });
 
   const kpis = $derived<KpiItem[]>([
@@ -64,9 +81,9 @@
   ]);
 
   const ENERGY_STACKS: BarStack[] = [
-    { name: 'Solar direct', tone: 'warning' },
-    { name: 'Battery discharge', tone: 'success' },
-    { name: 'Grid import', tone: 'info' }
+    { name: 'Solar direct', tone: 'amber' },
+    { name: 'Battery discharge', tone: 'emerald' },
+    { name: 'Grid import', tone: 'sky' }
   ];
 
   const barData = $derived<BarDatum[]>(
@@ -87,16 +104,23 @@
   );
 
   const powerSeries = $derived<AreaSeries[]>([
-    { name: 'Today load', data: overview?.telemetry.currentW ?? [] },
-    { name: 'Yesterday', data: overview?.telemetry.yesterdayW ?? [], muted: true }
+    { name: 'Today load', color: 'amber', data: overview?.telemetry.currentW ?? [] },
+    { name: 'Yesterday baseline', color: 'sky', data: overview?.telemetry.yesterdayW ?? [], muted: true }
   ]);
 
-  const deviceItems = $derived<BarListItem[]>(
+  const maxPowerW = $derived(
+    Math.max(500, ...(energy?.byDevice ?? []).map((d) => d.powerW))
+  );
+
+  const deviceGauges = $derived<BarGaugeItem[]>(
     (energy?.byDevice ?? []).map((d, idx) => ({
       label: `${d.name} (${d.area})`,
       value: d.powerW,
+      max: maxPowerW,
       display: `${Math.round(d.powerW)} W · ${d.energyKwh.toFixed(1)} kWh`,
-      main: idx === 0
+      color: idx === 0 ? 'amber' : idx === 1 ? 'teal' : 'sky',
+      warnAt: 0.78,
+      dangerAt: 0.92
     }))
   );
 </script>
@@ -108,14 +132,14 @@
     description="Live photovoltaic generation, battery buffer, grid exchange, and device-level consumption."
   >
     {#snippet actions()}
-      <Segmented
+      <TimeRangePicker
+        options={rangeOptions}
         value={range}
-        items={[
-          { value: 'day', label: 'Today' },
-          { value: 'week', label: '7 days' },
-          { value: 'month', label: '30 days' }
-        ]}
+        refresh={refreshSec}
+        refreshing={loading}
         onchange={(v) => void selectRange(v)}
+        onrefreshchange={(s) => (refreshSec = s)}
+        onrefresh={() => void selectRange(range)}
       />
     {/snippet}
   </PageHeader>
@@ -137,7 +161,7 @@
           gridExportKwh={energy?.totals.gridExportKwh ?? 0}
           batteryChargedKwh={energy?.totals.batteryChargedKwh ?? 0}
           batteryDischargedKwh={energy?.totals.batteryDischargedKwh ?? 0}
-          hasBattery={energy?.flow.hasBattery ?? true}
+          hasBattery={energy?.flow.hasBattery ?? false}
         />
       </Card>
 
@@ -165,7 +189,7 @@
           </div>
         </Card>
 
-        <Card title="Battery reserve" description="BYD Battery-Box HVS">
+        <Card title="Battery reserve" description="Home battery storage">
           <div style="display: flex; align-items: center; justify-content: space-between; gap: var(--space-4)">
             <Gauge
               value={energy?.flow.batterySocPct ?? 0}
@@ -197,9 +221,14 @@
 
     <KpiStrip items={kpis} />
 
-    <Card title="Energy sources over time" description="Stacked contribution to household energy demand">
+    <ChartPanel
+      title="Energy sources over time"
+      description="Stacked contribution to household energy demand across solar direct, battery buffer, and grid import"
+      live={refreshSec > 0}
+      {loading}
+    >
       <BarChart
-        label="Energy sources (kWh)"
+        label="Energy sources"
         unit="kWh"
         data={barData}
         stack={ENERGY_STACKS}
@@ -207,25 +236,36 @@
         height={240}
         {loading}
       />
-    </Card>
+    </ChartPanel>
 
     <div class="h-form-grid">
-      <Card title="Home demand profile" description="Real-time load vs yesterday baseline">
+      <ChartPanel
+        title="Home demand profile"
+        description="Real-time load in Watts compared to yesterday baseline"
+        live={refreshSec > 0}
+        {loading}
+      >
         <AreaChart
-          label="Load (W)"
+          label="Load"
           unit="W"
           series={powerSeries}
           labels={overview?.telemetry.labels ?? []}
-          height={220}
+          height={230}
           fill
-          smooth
+          toolbar
+          exportable
+          syncGroup="homemanager-energy"
           legend="table"
         />
-      </Card>
+      </ChartPanel>
 
-      <Card title="Monitored devices" description="Largest active loads">
-        <BarList items={deviceItems} {loading} />
-      </Card>
+      <ChartPanel
+        title="Monitored devices"
+        description="Largest active household electrical loads"
+        {loading}
+      >
+        <BarGauge items={deviceGauges} {loading} />
+      </ChartPanel>
     </div>
   </div>
 </div>

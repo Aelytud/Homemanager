@@ -23,7 +23,12 @@
     getEntities,
     sendCommand
   } from '$lib/state/home.svelte.js';
-  import type { DeviceItem, EntityItem } from '$lib/types/homemanager.js';
+  import {
+    entityHue,
+    protocolTone,
+    type DeviceItem,
+    type EntityItem
+  } from '$lib/types/homemanager.js';
 
   let areaFilter = $state('all');
   let query = $state('');
@@ -142,6 +147,12 @@
       await sendCommand(e.id, next ? 'turn_on' : 'turn_off');
     }
   }
+
+  async function setRoomLights(roomEntities: EntityItem[], turnOn: boolean): Promise<void> {
+    if (!canControl) return;
+    const targets = roomEntities.filter((e) => e.domain === 'light');
+    await Promise.all(targets.map((e) => sendCommand(e.id, turnOn ? 'turn_on' : 'turn_off')));
+  }
 </script>
 
 <div style="display: flex; flex: 1; min-width: 0; min-height: 0">
@@ -170,10 +181,23 @@
       </div>
 
       {#each groupedByRoom as [roomId, group] (roomId)}
+        {@const lightCount = group.entities.filter((e) => e.domain === 'light').length}
         <section style="display: flex; flex-direction: column; gap: var(--space-3)">
-          <div style="display: flex; align-items: center; justify-content: space-between">
-            <h2 style="margin: 0; font-size: 14px; font-weight: 600">{group.label}</h2>
-            <Badge tone="neutral">{group.entities.length}</Badge>
+          <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2)">
+            <div style="display: flex; align-items: center; gap: var(--space-2)">
+              <h2 style="margin: 0; font-size: 14px; font-weight: 600">{group.label}</h2>
+              <Badge tone="sky">{group.entities.length}</Badge>
+            </div>
+            {#if lightCount > 0 && canControl}
+              <div style="display: flex; align-items: center; gap: 6px">
+                <Button size="sm" variant="ghost" onclick={() => void setRoomLights(group.entities, true)}>
+                  All lights on
+                </Button>
+                <Button size="sm" variant="ghost" onclick={() => void setRoomLights(group.entities, false)}>
+                  All off
+                </Button>
+              </div>
+            {/if}
           </div>
           <div class="h-room-grid">
             {#each group.entities as entity (entity.id)}
@@ -181,6 +205,7 @@
                 name={entity.name}
                 icon={entityIcon(entity)}
                 kind={tileKind(entity)}
+                hue={entityHue(entity)}
                 on={isOn(entity)}
                 level={entity.numericValue ?? 0}
                 state={`${entity.state}${entity.unit ? ` ${entity.unit}` : ''}`}
@@ -265,6 +290,11 @@
           </div>
         {/if}
 
+        <div style="display: flex; align-items: center; gap: var(--space-2)">
+          <Badge tone={protocolTone(selectedEntity.protocol)} dot>{selectedEntity.protocol}</Badge>
+          <Badge tone="outline">{selectedEntity.domain}</Badge>
+        </div>
+
         <KeyValue
           items={[
             { label: 'State', value: `${selectedEntity.state}${selectedEntity.unit ? ` ${selectedEntity.unit}` : ''}` },
@@ -279,11 +309,19 @@
         {#if historyPoints.length > 1}
           <AreaChart
             label="24h trend"
-            series={[{ name: selectedEntity.name, data: historyPoints }]}
+            series={[
+              {
+                name: selectedEntity.name,
+                color: selectedEntity.domain === 'power' ? 'amber' : selectedEntity.domain === 'climate' ? 'orange' : 'sky',
+                data: historyPoints
+              }
+            ]}
             labels={historyLabels}
-            height={160}
+            unit={selectedEntity.unit ?? ''}
+            height={170}
             fill
-            smooth
+            toolbar
+            exportable
             legend={false}
           />
         {/if}

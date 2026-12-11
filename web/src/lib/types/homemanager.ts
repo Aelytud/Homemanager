@@ -2,6 +2,7 @@ import type {
   KpiItem,
   LogLine,
   MetricItem,
+  SemanticColor,
   TimelineItem,
   Tone,
   TopoLink,
@@ -328,4 +329,55 @@ export function toLogLines(lines: LogLineItem[]): LogLine[] {
     source: l.source,
     msg: l.msg
   }));
+}
+
+export function entityHue(entity: EntityItem): number {
+  switch (entity.domain) {
+    case 'light':
+      return 38;
+    case 'switch':
+      return 155;
+    case 'climate':
+      return 18;
+    case 'fan':
+      return 185;
+    case 'cover':
+      return 210;
+    case 'lock':
+      return 265;
+    case 'power':
+      return 44;
+    default:
+      return 200;
+  }
+}
+
+export function sceneHue(id: string): number {
+  const s = id.toLowerCase();
+  if (s.includes('night') || s.includes('sleep')) return 255;
+  if (s.includes('focus') || s.includes('work') || s.includes('office')) return 205;
+  if (s.includes('morning') || s.includes('sun')) return 42;
+  if (s.includes('evening') || s.includes('warm') || s.includes('movie')) return 28;
+  return 160;
+}
+
+export function protocolTone(protocol: string): SemanticColor {
+  switch (protocol.toLowerCase()) {
+    case 'zigbee':
+      return 'amber';
+    case 'matter':
+      return 'emerald';
+    case 'thread':
+      return 'teal';
+    case 'wifi':
+      return 'sky';
+    case 'knx':
+      return 'violet';
+    case 'modbus':
+      return 'orange';
+    case 'virtual':
+      return 'indigo';
+    default:
+      return 'sky';
+  }
 }

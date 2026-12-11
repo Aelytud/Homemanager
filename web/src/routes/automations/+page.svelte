@@ -267,7 +267,7 @@
                   />
                   <Button
                     size="sm"
-                    variant="secondary"
+                    variant="success"
                     icon="play"
                     disabled={!canTrigger}
                     onclick={() => void triggerAutomation(auto.id)}
@@ -284,10 +284,15 @@
                   {/if}
                 </div>
               {/snippet}
-              <div style="display: flex; flex-wrap: wrap; gap: var(--space-2)">
-                <Badge tone="info">{auto.triggers.length} trigger(s)</Badge>
-                <Badge tone="neutral">{auto.conditions.length} condition(s)</Badge>
-                <Badge tone="success">{auto.actions.length} action(s)</Badge>
+              <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px">
+                <span style="color: var(--sky); font-weight: 500">When</span>
+                <span style="color: var(--ink-muted)">{auto.triggers.length} trigger{auto.triggers.length === 1 ? '' : 's'}</span>
+                <span style="color: var(--ink-subtle)" aria-hidden="true">→</span>
+                <span style="color: var(--amber); font-weight: 500">If</span>
+                <span style="color: var(--ink-muted)">{auto.conditions.length > 0 ? `${auto.conditions.length} condition${auto.conditions.length === 1 ? '' : 's'}` : 'always'}</span>
+                <span style="color: var(--ink-subtle)" aria-hidden="true">→</span>
+                <span style="color: var(--emerald); font-weight: 500">Then</span>
+                <span style="color: var(--ink-muted)">{auto.actions.length} action{auto.actions.length === 1 ? '' : 's'}</span>
               </div>
             </Card>
           {/each}
@@ -300,12 +305,12 @@
         <div class="h-room-grid">
           {#each scenes as scene (scene.id)}
             <Card title={scene.name} description={scene.description}>
-              <div style="display: flex; flex-direction: column; gap: var(--space-3)">
-                <Badge tone="neutral">{scene.entities.length} target(s)</Badge>
-                <div style="display: flex; flex-wrap: wrap; gap: var(--space-2)">
+                <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2)">
+                  <span style="font-size: 12px; color: var(--violet); font-weight: 500">{scene.entities.length} target{scene.entities.length === 1 ? '' : 's'}</span>
+                  <div style="display: flex; flex-wrap: wrap; gap: var(--space-2)">
                   <Button
                     size="sm"
-                    variant="primary"
+                    variant="success"
                     icon="zap"
                     disabled={!canTrigger}
                     onclick={() => void activateScene(scene.id)}

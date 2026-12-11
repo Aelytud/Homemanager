@@ -30,7 +30,13 @@
     saveHomeDashboard,
     sendCommand
   } from '$lib/state/home.svelte.js';
-  import { toTimelineItems, type DashboardWidgetDto, type EntityItem } from '$lib/types/homemanager.js';
+  import {
+    entityHue,
+    sceneHue,
+    toTimelineItems,
+    type DashboardWidgetDto,
+    type EntityItem
+  } from '$lib/types/homemanager.js';
 
   const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     {
@@ -284,17 +290,17 @@
         {:else if widget.type === 'summary_metrics'}
           <KpiStrip items={summaryKpis} />
         {:else if widget.type === 'quick_scenes'}
-          <div class="h-scene-strip">
+          <div class="h-scene-tiles">
             {#each scenes as scene (scene.id)}
-              <Button
-                variant="secondary"
-                size="sm"
+              <EntityTile
+                name={scene.name}
                 icon="zap"
-                disabled={!canTrigger}
-                onclick={() => void activateScene(scene.id)}
-              >
-                {scene.name}
-              </Button>
+                kind="action"
+                hue={sceneHue(scene.id)}
+                state={`${scene.entities.length} target${scene.entities.length === 1 ? '' : 's'}`}
+                unavailable={!canTrigger}
+                onaction={() => void activateScene(scene.id)}
+              />
             {/each}
             {#if scenes.length === 0}
               <Badge tone="neutral">No scenes configured</Badge>
@@ -307,6 +313,7 @@
                 name={entity.name}
                 icon={entityIcon(entity)}
                 kind={entity.capabilities.includes('brightness') ? 'dimmer' : 'toggle'}
+                hue={entityHue(entity)}
                 on={isEntityOn(entity)}
                 level={entity.numericValue ?? 0}
                 state={entity.state}
