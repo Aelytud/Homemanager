@@ -6,14 +6,46 @@ mod tokens;
 pub use rbac::PostgresRbacStore;
 pub use tokens::StoreTokenVerifier;
 
+use std::collections::BTreeMap;
+
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use uuid::Uuid;
 
-use homemanager_core::energy::{DashboardLayout, EnergySample};
+use homemanager_core::energy::{DashboardLayout, EnergyBucket, EnergySample};
 use homemanager_core::model::{
-    ApiTokenRecord, Area, AutomationRun, Device, Entity, HistoryPoint, HistoryRange, PowerTelemetry,
+    ApiTokenRecord, Area, AutomationRun, BridgeConfigRecord, Device, Entity, HistoryPoint,
+    HistoryRange, PowerTelemetry,
 };
+
+pub const ENERGY_MAX_GAP_SECS: f64 = 900.0;
+pub const ENERGY_TRAILING_SAMPLE_SECS: f64 = 60.0;
+
+/// Trapezoidal time-weighted energy integration in kWh, bounding gaps between readings to
+/// `max_gap_secs` so sparse telemetry never inflates into full-day averages.
+pub fn integrate_power_kwh(
+    points: &[(DateTime<Utc>, f64)],
+    until: DateTime<Utc>,
+    max_gap_secs: f64,
+) -> f64 {
+    if points.is_empty() {
+        return 0.0;
+    }
+    let mut kwh = 0.0;
+    for i in 0..points.len() {
+        let (t0, w0) = points[i];
+        let w0 = w0.max(0.0);
+        if let Some(&(t1, w1)) = points.get(i + 1) {
+            let dt = ((t1 - t0).num_milliseconds() as f64 / 1000.0).clamp(0.0, max_gap_secs);
+            kwh += f64::midpoint(w0, w1.max(0.0)) * (dt / 3_600_000.0);
+        } else {
+            let dt = ((until - t0).num_milliseconds() as f64 / 1000.0)
+                .clamp(0.0, ENERGY_TRAILING_SAMPLE_SECS);
+            kwh += w0 * (dt / 3_600_000.0);
+        }
+    }
+    kwh
+}
 
 #[async_trait::async_trait]
 pub trait StateStore: Send + Sync {
@@ -32,6 +64,14 @@ pub trait StateStore: Send + Sync {
 
     async fn upsert_device(&self, device: &Device) -> Result<()>;
     async fn upsert_entity(&self, entity: &Entity) -> Result<()>;
+    async fn list_devices(&self) -> Result<Vec<Device>>;
+    async fn list_entities(&self) -> Result<Vec<Entity>>;
+    async fn delete_device(&self, id: &str) -> Result<bool>;
+    async fn delete_entity(&self, id: &str) -> Result<bool>;
+
+    async fn list_bridge_configs(&self) -> Result<Vec<BridgeConfigRecord>>;
+    async fn upsert_bridge_config(&self, rec: &BridgeConfigRecord) -> Result<()>;
+    async fn delete_bridge_config(&self, id: &str) -> Result<bool>;
 
     async fn record_automation_run(&self, run: &AutomationRun) -> Result<()>;
     async fn list_automation_runs(&self, limit: usize) -> Result<Vec<AutomationRun>>;
@@ -45,9 +85,24 @@ pub trait StateStore: Send + Sync {
     async fn verify_api_token_hash(&self, token_hash: &str) -> Result<Option<ApiTokenRecord>>;
 
     async fn prune_old_history(&self, older_than: DateTime<Utc>) -> Result<u64>;
+    async fn prune_old_energy_samples(&self, older_than: DateTime<Utc>) -> Result<u64>;
+    async fn prune_old_automation_runs(&self, older_than: DateTime<Utc>) -> Result<u64>;
 
     async fn record_energy_sample(&self, sample: &EnergySample) -> Result<()>;
     async fn list_energy_samples(&self, since: DateTime<Utc>) -> Result<Vec<EnergySample>>;
+    async fn query_energy_buckets(
+        &self,
+        range: &str,
+        since: DateTime<Utc>,
+        until: DateTime<Utc>,
+        utc_offset_secs: i32,
+    ) -> Result<Vec<EnergyBucket>>;
+    async fn query_entity_energy_kwh(
+        &self,
+        entity_ids: &[String],
+        since: DateTime<Utc>,
+        until: DateTime<Utc>,
+    ) -> Result<BTreeMap<String, f64>>;
 
     async fn get_dashboard_layout(
         &self,
@@ -59,6 +114,15 @@ pub trait StateStore: Send + Sync {
         subject: &str,
         layout: &DashboardLayout,
     ) -> Result<DashboardLayout>;
+    async fn delete_dashboard_layout(&self, subject: &str, dashboard_id: &str) -> Result<bool>;
+}
+
+pub async fn prune_retention(store: &dyn StateStore, retention_days: u32) -> Result<()> {
+    let cutoff = Utc::now() - Duration::days(i64::from(retention_days.max(1)));
+    store.prune_old_history(cutoff).await?;
+    store.prune_old_energy_samples(cutoff).await?;
+    store.prune_old_automation_runs(cutoff).await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -79,8 +143,9 @@ mod tests {
             .query_power_series(HistoryRange::Hour24)
             .await
             .unwrap();
-        assert_ne!(telemetry.current_w, [] as [f64; 0]);
+        assert_eq!(telemetry.current_w, [] as [f64; 0]);
         assert_eq!(telemetry.hourly_kwh.len(), 24);
+        assert_eq!(telemetry.current_power_w, 0.0);
 
         store
             .record_history(&HistoryPoint {

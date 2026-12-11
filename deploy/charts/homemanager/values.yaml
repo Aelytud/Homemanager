@@ -32,8 +32,6 @@ config:
     zigbee_mqtt:
       enabled: false
       broker_host: mosquitto
-    simulator:
-      enabled: false
 
 # Volume for config.home.dir (the areas, automations and scenes edited in the UI), mounted via
 # server.extraVolumes. With enabled: false no claim is created: replace the `home` volume in

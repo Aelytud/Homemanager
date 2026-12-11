@@ -6,7 +6,9 @@ use serde_json::{Value, json};
 
 use homemanager_core::automation::CommandExecutor;
 use homemanager_core::model::{Area, EntityCommand, HistoryRange};
-use homemanager_core::rbac::{PERM_DEVICES_CONTROL, PERM_DEVICES_MANAGE, PERM_DEVICES_READ};
+use homemanager_core::rbac::{
+    PERM_DEVICES_CONTROL, PERM_DEVICES_MANAGE, PERM_DEVICES_READ, PERM_ENERGY_MANAGE,
+};
 
 use kronos_auth::Principal;
 use kronos_http::ApiError;
@@ -24,6 +26,26 @@ pub struct CommandBody {
 pub struct HistoryQuery {
     #[serde(default = "default_range")]
     pub range: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDeviceBody {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub area_id: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateEntityBody {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub area_id: Option<Value>,
+    #[serde(default)]
+    pub energy_role: Option<Value>,
 }
 
 fn default_range() -> String {
@@ -53,16 +75,21 @@ pub async fn create_area(
     if area.id.trim().is_empty() || area.name.trim().is_empty() {
         return Err(ApiError::validation("area name is required").field("name", "required"));
     }
-    let mut areas = state.registry.list_areas().await;
-    if areas.iter().any(|a| a.id == area.id) {
-        return Err(ApiError::conflict(format!(
-            "area '{}' already exists",
-            area.id
-        )));
-    }
-    areas.push(area.clone());
-    sync_areas_bundle(&state, &areas).await?;
-    Ok((StatusCode::CREATED, Json(json!({ "area": area }))))
+    let area_for_closure = area.clone();
+    let (bundle, inserted) = state
+        .home
+        .mutate_areas(move |areas| {
+            if areas.iter().any(|a| a.id == area_for_closure.id) {
+                anyhow::bail!("CONFLICT:area '{}' already exists", area_for_closure.id);
+            }
+            areas.push(area_for_closure.clone());
+            Ok(area_for_closure)
+        })
+        .await
+        .map_err(map_home_mutation_err)?;
+
+    sync_bundle_after_mutation(&state, bundle).await?;
+    Ok((StatusCode::CREATED, Json(json!({ "area": inserted }))))
 }
 
 pub async fn update_area(
@@ -77,13 +104,22 @@ pub async fn update_area(
     if area.name.trim().is_empty() {
         return Err(ApiError::validation("area name is required").field("name", "required"));
     }
-    let mut areas = state.registry.list_areas().await;
-    let Some(existing) = areas.iter_mut().find(|a| a.id == id) else {
-        return Err(ApiError::not_found("area not found"));
-    };
-    *existing = area.clone();
-    sync_areas_bundle(&state, &areas).await?;
-    Ok(Json(json!({ "area": area })))
+    let id_clone = id;
+    let area_clone = area;
+    let (bundle, saved) = state
+        .home
+        .mutate_areas(move |areas| {
+            let Some(existing) = areas.iter_mut().find(|a| a.id == id_clone) else {
+                anyhow::bail!("NOT_FOUND:area not found");
+            };
+            *existing = area_clone.clone();
+            Ok(area_clone)
+        })
+        .await
+        .map_err(map_home_mutation_err)?;
+
+    sync_bundle_after_mutation(&state, bundle).await?;
+    Ok(Json(json!({ "area": saved })))
 }
 
 pub async fn delete_area(
@@ -93,22 +129,27 @@ pub async fn delete_area(
 ) -> Result<StatusCode, ApiError> {
     user.require_permission(PERM_DEVICES_MANAGE)
         .map_err(|e| ApiError::forbidden(e.to_string()))?;
-    let mut areas = state.registry.list_areas().await;
-    let before = areas.len();
-    areas.retain(|a| a.id != id);
-    if areas.len() == before {
-        return Err(ApiError::not_found("area not found"));
-    }
-    sync_areas_bundle(&state, &areas).await?;
+    let (bundle, ()) = state
+        .home
+        .mutate_areas(move |areas| {
+            let before = areas.len();
+            areas.retain(|a| a.id != id);
+            if areas.len() == before {
+                anyhow::bail!("NOT_FOUND:area not found");
+            }
+            Ok(())
+        })
+        .await
+        .map_err(map_home_mutation_err)?;
+
+    sync_bundle_after_mutation(&state, bundle).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn sync_areas_bundle(state: &AppState, areas: &[Area]) -> Result<(), ApiError> {
-    let bundle = state
-        .home
-        .write_areas(areas)
-        .await
-        .map_err(|e| ApiError::internal(e.context("failed to persist areas.yaml")))?;
+async fn sync_bundle_after_mutation(
+    state: &AppState,
+    bundle: homemanager_core::home::HomeBundle,
+) -> Result<(), ApiError> {
     state
         .store
         .sync_areas(&bundle.areas)
@@ -116,6 +157,18 @@ async fn sync_areas_bundle(state: &AppState, areas: &[Area]) -> Result<(), ApiEr
         .map_err(|e| ApiError::internal(e.context("failed to sync areas")))?;
     state.registry.apply_home(bundle).await;
     Ok(())
+}
+
+#[allow(clippy::needless_pass_by_value)]
+fn map_home_mutation_err(err: anyhow::Error) -> ApiError {
+    let msg = err.to_string();
+    if let Some(rest) = msg.strip_prefix("CONFLICT:") {
+        ApiError::conflict(rest.to_string())
+    } else if let Some(rest) = msg.strip_prefix("NOT_FOUND:") {
+        ApiError::not_found(rest.to_string())
+    } else {
+        ApiError::bad_request(msg)
+    }
 }
 
 fn slug_id(raw: &str) -> String {
@@ -138,6 +191,81 @@ pub async fn list_devices(
     Ok(Json(json!({ "devices": devices })))
 }
 
+async fn resolve_area_patch(state: &AppState, val: &Value) -> Result<Option<String>, ApiError> {
+    match val {
+        Value::Null => Ok(None),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            let areas = state.registry.list_areas().await;
+            if !areas.iter().any(|a| a.id == trimmed) {
+                return Err(ApiError::validation(format!("unknown area '{trimmed}'"))
+                    .field("areaId", "not found"));
+            }
+            Ok(Some(trimmed.to_string()))
+        }
+        _ => {
+            Err(ApiError::validation("areaId must be a string or null").field("areaId", "invalid"))
+        }
+    }
+}
+
+pub async fn update_device(
+    user: Principal,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateDeviceBody>,
+) -> Result<Json<Value>, ApiError> {
+    user.require_permission(PERM_DEVICES_MANAGE)
+        .map_err(|e| ApiError::forbidden(e.to_string()))?;
+    let mut device = state
+        .registry
+        .get_device(&id)
+        .await
+        .ok_or_else(|| ApiError::not_found(format!("device '{id}' not found")))?;
+
+    if let Some(ref name) = body.name {
+        if name.trim().is_empty() {
+            return Err(
+                ApiError::validation("device name must not be empty").field("name", "empty")
+            );
+        }
+        device.name = name.trim().to_string();
+    }
+    if let Some(ref area_val) = body.area_id {
+        device.area_id = resolve_area_patch(&state, area_val).await?;
+    }
+
+    state
+        .store
+        .upsert_device(&device)
+        .await
+        .map_err(ApiError::internal)?;
+    state.registry.upsert_device(device.clone()).await;
+    Ok(Json(json!({ "device": device })))
+}
+
+pub async fn delete_device(
+    user: Principal,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    user.require_permission(PERM_DEVICES_MANAGE)
+        .map_err(|e| ApiError::forbidden(e.to_string()))?;
+    let deleted_store = state
+        .store
+        .delete_device(&id)
+        .await
+        .map_err(ApiError::internal)?;
+    let deleted_reg = state.registry.remove_device(&id).await;
+    if !deleted_store && !deleted_reg {
+        return Err(ApiError::not_found(format!("device '{id}' not found")));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn list_entities(
     user: Principal,
     State(state): State<AppState>,
@@ -146,6 +274,100 @@ pub async fn list_entities(
         .map_err(|e| ApiError::forbidden(e.to_string()))?;
     let entities = state.registry.list_entities().await;
     Ok(Json(json!({ "entities": entities })))
+}
+
+pub async fn update_entity(
+    user: Principal,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateEntityBody>,
+) -> Result<Json<Value>, ApiError> {
+    if body.energy_role.is_some() {
+        user.require_permission(PERM_ENERGY_MANAGE)
+            .map_err(|e| ApiError::forbidden(e.to_string()))?;
+    }
+    if body.name.is_some() || body.area_id.is_some() {
+        user.require_permission(PERM_DEVICES_MANAGE)
+            .map_err(|e| ApiError::forbidden(e.to_string()))?;
+    }
+    if body.name.is_none() && body.area_id.is_none() && body.energy_role.is_none() {
+        user.require_permission(PERM_DEVICES_MANAGE)
+            .map_err(|e| ApiError::forbidden(e.to_string()))?;
+    }
+
+    let mut entity = state
+        .registry
+        .get_entity(&id)
+        .await
+        .ok_or_else(|| ApiError::not_found(format!("entity '{id}' not found")))?;
+
+    if let Some(ref name) = body.name {
+        if name.trim().is_empty() {
+            return Err(
+                ApiError::validation("entity name must not be empty").field("name", "empty")
+            );
+        }
+        entity.name = name.trim().to_string();
+    }
+    if let Some(ref area_val) = body.area_id {
+        entity.area_id = resolve_area_patch(&state, area_val).await?;
+    }
+    if let Some(ref role_val) = body.energy_role {
+        if !entity.attributes.is_object() {
+            entity.attributes = json!({});
+        }
+        if let Some(obj) = entity.attributes.as_object_mut() {
+            match role_val {
+                Value::Null => {
+                    obj.remove("energy_role");
+                }
+                Value::String(s) if s.trim().is_empty() => {
+                    obj.remove("energy_role");
+                }
+                Value::String(s)
+                    if matches!(
+                        s.as_str(),
+                        "home" | "solar" | "grid" | "battery" | "battery_soc"
+                    ) =>
+                {
+                    obj.insert("energy_role".to_string(), json!(s));
+                }
+                _ => {
+                    return Err(ApiError::validation(
+                        "energyRole must be one of home, solar, grid, battery, battery_soc, or null",
+                    )
+                    .field("energyRole", "invalid"));
+                }
+            }
+        }
+    }
+
+    state
+        .store
+        .upsert_entity(&entity)
+        .await
+        .map_err(ApiError::internal)?;
+    state.registry.upsert_entity(entity.clone()).await;
+    Ok(Json(json!({ "entity": entity })))
+}
+
+pub async fn delete_entity(
+    user: Principal,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    user.require_permission(PERM_DEVICES_MANAGE)
+        .map_err(|e| ApiError::forbidden(e.to_string()))?;
+    let deleted_store = state
+        .store
+        .delete_entity(&id)
+        .await
+        .map_err(ApiError::internal)?;
+    let deleted_reg = state.registry.remove_entity(&id).await;
+    if !deleted_store && !deleted_reg {
+        return Err(ApiError::not_found(format!("entity '{id}' not found")));
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn command_entity(

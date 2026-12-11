@@ -79,15 +79,15 @@ pub async fn reset_home_dashboard(
     user.require_permission(PERM_HOME_DASHBOARD_EDIT)
         .map_err(|e| ApiError::forbidden(e.to_string()))?;
 
-    let layout = DashboardLayout {
+    state
+        .store
+        .delete_dashboard_layout(&user.subject, "home")
+        .await
+        .map_err(ApiError::internal)?;
+
+    Ok(Json(DashboardLayout {
         dashboard_id: "home".to_string(),
         widgets: default_home_widgets(),
         updated_at: Utc::now(),
-    };
-    let saved = state
-        .store
-        .save_dashboard_layout(&user.subject, &layout)
-        .await
-        .map_err(ApiError::internal)?;
-    Ok(Json(saved))
+    }))
 }

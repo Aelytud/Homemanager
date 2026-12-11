@@ -8,7 +8,7 @@ pub mod tokens;
 pub mod ws;
 
 use axum::Router;
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, patch, post, put};
 
 use crate::state::AppState;
 
@@ -19,6 +19,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/instance", get(system::instance))
         .route("/api/v1/overview", get(system::overview))
         .route("/api/v1/energy", get(energy::get_energy))
+        .route("/api/v1/energy/samples", post(energy::record_energy_sample))
         .route(
             "/api/v1/dashboards/home",
             get(dashboards::get_home_dashboard)
@@ -40,7 +41,15 @@ pub fn router(state: AppState) -> Router {
             put(devices::update_area).delete(devices::delete_area),
         )
         .route("/api/v1/devices", get(devices::list_devices))
+        .route(
+            "/api/v1/devices/{id}",
+            patch(devices::update_device).delete(devices::delete_device),
+        )
         .route("/api/v1/entities", get(devices::list_entities))
+        .route(
+            "/api/v1/entities/{id}",
+            patch(devices::update_entity).delete(devices::delete_entity),
+        )
         .route(
             "/api/v1/entities/{id}/command",
             post(devices::command_entity),
@@ -83,6 +92,11 @@ pub fn router(state: AppState) -> Router {
             get(automations::get_home_file).put(automations::put_home_file),
         )
         .route("/api/v1/bridges", get(bridges::list_bridges))
+        .route("/api/v1/bridges/configs", get(bridges::list_bridge_configs))
+        .route(
+            "/api/v1/bridges/{id}/config",
+            put(bridges::update_bridge_config).delete(bridges::delete_bridge_config),
+        )
         .route("/api/v1/bridges/{id}/pair", post(bridges::pair_bridge))
         .route("/api/v1/topology", get(bridges::get_topology))
         .route("/api/v1/ws", get(ws::ws_handler))

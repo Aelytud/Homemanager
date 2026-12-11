@@ -1,26 +1,34 @@
 pub mod esphome;
 pub mod matter;
-pub mod simulator;
 pub mod zigbee_mqtt;
 pub mod zwave;
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
+use chrono::Utc;
+use serde_json::json;
+use tokio::sync::RwLock;
+use tracing::warn;
 
+use homemanager_core::CancellationToken;
 use homemanager_core::automation::CommandExecutor;
-use homemanager_core::config::BridgesConfig;
+use homemanager_core::config::{
+    BridgesConfig, EsphomeBridgeConfig, MatterBridgeConfig, ZigbeeMqttConfig, ZwaveBridgeConfig,
+};
+use homemanager_core::energy::EnergySample;
 use homemanager_core::model::{
-    BridgeInfo, Entity, EntityCommand, PairingRequest, PairingResponse, Protocol,
+    BridgeConfigRecord, BridgeInfo, Entity, EntityCommand, PairingRequest, PairingResponse,
+    Protocol,
 };
 use homemanager_core::registry::StateRegistry;
 use homemanager_db::StateStore;
 
 use self::esphome::EsphomeBridge;
 use self::matter::MatterBridge;
-use self::simulator::SimulatorBridge;
 use self::zigbee_mqtt::ZigbeeMqttBridge;
 use self::zwave::ZwaveBridge;
 
@@ -28,6 +36,7 @@ use self::zwave::ZwaveBridge;
 pub struct BridgeContext {
     pub registry: Arc<StateRegistry>,
     pub store: Arc<dyn StateStore>,
+    pub shutdown: CancellationToken,
 }
 
 #[async_trait]
@@ -41,9 +50,12 @@ pub trait ProtocolBridge: Send + Sync {
 }
 
 pub struct BridgeManager {
+    base_cfg: BridgesConfig,
     registry: Arc<StateRegistry>,
     store: Arc<dyn StateStore>,
-    bridges: HashMap<String, Arc<dyn ProtocolBridge>>,
+    bridges: RwLock<HashMap<String, Arc<dyn ProtocolBridge>>>,
+    tasks: RwLock<HashMap<String, CancellationToken>>,
+    root_shutdown: RwLock<Option<CancellationToken>>,
 }
 
 impl BridgeManager {
@@ -66,28 +78,195 @@ impl BridgeManager {
         let esphome: Arc<dyn ProtocolBridge> = EsphomeBridge::new(cfg.esphome.clone());
         bridges.insert(esphome.id().to_string(), esphome);
 
-        let sim: Arc<dyn ProtocolBridge> = SimulatorBridge::new(cfg.simulator.enabled);
-        bridges.insert(sim.id().to_string(), sim);
-
         Arc::new(Self {
+            base_cfg: cfg.clone(),
             registry,
             store,
-            bridges,
+            bridges: RwLock::new(bridges),
+            tasks: RwLock::new(HashMap::new()),
+            root_shutdown: RwLock::new(None),
         })
     }
 
-    pub fn start_all(&self) {
+    pub async fn from_config_and_store(
+        cfg: &BridgesConfig,
+        registry: Arc<StateRegistry>,
+        store: Arc<dyn StateStore>,
+    ) -> Arc<Self> {
+        let mgr = Self::from_config(cfg, registry, Arc::clone(&store));
+        match store.list_bridge_configs().await {
+            Ok(records) => {
+                let mut map = mgr.bridges.write().await;
+                for rec in records {
+                    match build_bridge_from_record(&mgr.base_cfg, Some(&rec), &rec.id) {
+                        Ok(bridge) => {
+                            map.insert(rec.id, bridge);
+                        }
+                        Err(err) => {
+                            warn!(bridge = %rec.id, error = %err, "ignoring invalid stored bridge config");
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                warn!(error = %err, "failed to load stored bridge configs; using static config");
+            }
+        }
+        mgr
+    }
+
+    pub async fn start_all(&self, shutdown: CancellationToken) {
+        *self.root_shutdown.write().await = Some(shutdown.clone());
+        let bridges: Vec<(String, Arc<dyn ProtocolBridge>)> = self
+            .bridges
+            .read()
+            .await
+            .iter()
+            .map(|(k, v)| (k.clone(), Arc::clone(v)))
+            .collect();
+        for (id, bridge) in bridges {
+            self.spawn_bridge_task(&id, bridge, &shutdown).await;
+        }
+    }
+
+    async fn spawn_bridge_task(
+        &self,
+        id: &str,
+        bridge: Arc<dyn ProtocolBridge>,
+        root: &CancellationToken,
+    ) {
+        let child = root.child_token();
+        if let Some(prev) = self
+            .tasks
+            .write()
+            .await
+            .insert(id.to_string(), child.clone())
+        {
+            prev.cancel();
+        }
         let ctx = BridgeContext {
             registry: Arc::clone(&self.registry),
             store: Arc::clone(&self.store),
+            shutdown: child,
         };
-        for bridge in self.bridges.values() {
-            let b = Arc::clone(bridge);
-            let b_ctx = ctx.clone();
-            tokio::spawn(async move {
-                b.start(b_ctx).await;
-            });
+        tokio::spawn(async move {
+            bridge.start(ctx).await;
+        });
+    }
+
+    pub async fn default_config_records(&self) -> Vec<BridgeConfigRecord> {
+        let now = Utc::now();
+        let stored = self.store.list_bridge_configs().await.unwrap_or_default();
+        let by_id: HashMap<String, BridgeConfigRecord> =
+            stored.into_iter().map(|r| (r.id.clone(), r)).collect();
+
+        ["matter", "zigbee_mqtt", "zwave", "esphome"]
+            .into_iter()
+            .map(|id| {
+                if let Some(rec) = by_id.get(id) {
+                    return rec.clone();
+                }
+                match id {
+                    "matter" => BridgeConfigRecord {
+                        id: "matter".to_string(),
+                        protocol: Protocol::Matter,
+                        endpoint: self.base_cfg.matter.ws_url.clone(),
+                        enabled: self.base_cfg.matter.enabled,
+                        config: serde_json::to_value(&self.base_cfg.matter)
+                            .unwrap_or_else(|_| json!({})),
+                        updated_at: now,
+                    },
+                    "zigbee_mqtt" => {
+                        let mut z = self.base_cfg.zigbee_mqtt.clone();
+                        z.password = None;
+                        BridgeConfigRecord {
+                            id: "zigbee_mqtt".to_string(),
+                            protocol: Protocol::Zigbee,
+                            endpoint: format!("mqtt://{}:{}", z.broker_host, z.broker_port),
+                            enabled: z.enabled,
+                            config: serde_json::to_value(&z).unwrap_or_else(|_| json!({})),
+                            updated_at: now,
+                        }
+                    }
+                    "zwave" => BridgeConfigRecord {
+                        id: "zwave".to_string(),
+                        protocol: Protocol::Zwave,
+                        endpoint: self.base_cfg.zwave.ws_url.clone(),
+                        enabled: self.base_cfg.zwave.enabled,
+                        config: serde_json::to_value(&self.base_cfg.zwave)
+                            .unwrap_or_else(|_| json!({})),
+                        updated_at: now,
+                    },
+                    _ => BridgeConfigRecord {
+                        id: "esphome".to_string(),
+                        protocol: Protocol::Esphome,
+                        endpoint: format!("{} node(s)", self.base_cfg.esphome.nodes.len()),
+                        enabled: self.base_cfg.esphome.enabled,
+                        config: serde_json::to_value(&self.base_cfg.esphome)
+                            .unwrap_or_else(|_| json!({})),
+                        updated_at: now,
+                    },
+                }
+            })
+            .collect()
+    }
+
+    pub async fn reload_bridge(&self, rec: BridgeConfigRecord) -> Result<BridgeInfo> {
+        let bridge = build_bridge_from_record(&self.base_cfg, Some(&rec), &rec.id)?;
+        let mut persisted = rec.clone();
+        if let Some(obj) = persisted.config.as_object_mut() {
+            obj.remove("password");
         }
+        self.store.upsert_bridge_config(&persisted).await?;
+        let id = rec.id.clone();
+        self.bridges
+            .write()
+            .await
+            .insert(id.clone(), Arc::clone(&bridge));
+
+        let info = bridge.info().await;
+        if let Some(root) = self.root_shutdown.read().await.clone() {
+            self.spawn_bridge_task(&id, bridge, &root).await;
+        } else {
+            self.registry.upsert_bridge(info.clone()).await;
+        }
+        Ok(info)
+    }
+
+    pub async fn remove_bridge_override(&self, id: &str) -> Result<BridgeInfo> {
+        let bridge = build_bridge_from_record(&self.base_cfg, None, id)?;
+        self.store.delete_bridge_config(id).await?;
+        self.bridges
+            .write()
+            .await
+            .insert(id.to_string(), Arc::clone(&bridge));
+        let info = bridge.info().await;
+        if let Some(root) = self.root_shutdown.read().await.clone() {
+            self.spawn_bridge_task(id, bridge, &root).await;
+        } else {
+            self.registry.upsert_bridge(info.clone()).await;
+        }
+        Ok(info)
+    }
+
+    pub fn spawn_energy_sampler(self: &Arc<Self>, shutdown: CancellationToken) {
+        let registry = Arc::clone(&self.registry);
+        let store = Arc::clone(&self.store);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(60));
+            loop {
+                tokio::select! {
+                    () = shutdown.cancelled() => break,
+                    _ = tick.tick() => {}
+                }
+                let entities = registry.list_entities().await;
+                if let Some(sample) = compute_energy_sample(&entities)
+                    && let Err(err) = store.record_energy_sample(&sample).await
+                {
+                    warn!(error = %err, "failed to record energy sample");
+                }
+            }
+        });
     }
 
     pub async fn start_pairing(
@@ -97,9 +276,150 @@ impl BridgeManager {
     ) -> Result<PairingResponse> {
         let bridge = self
             .bridges
+            .read()
+            .await
             .get(bridge_id)
+            .cloned()
             .ok_or_else(|| anyhow!("unknown bridge: {bridge_id}"))?;
         bridge.start_pairing(req).await
+    }
+}
+
+pub fn compute_energy_sample(entities: &[Entity]) -> Option<EnergySample> {
+    let find_role = |role: &str, fallback_id: &str| -> Option<f64> {
+        entities
+            .iter()
+            .find(|e| {
+                e.attributes.get("energy_role").and_then(|v| v.as_str()) == Some(role)
+                    || e.id == fallback_id
+            })
+            .and_then(|e| e.numeric_value)
+    };
+
+    let home_direct = find_role("home", "sensor.home_power");
+    let solar_opt = find_role("solar", "sensor.solar_power");
+    let batt_opt = find_role("battery", "sensor.battery_power");
+    let batt_soc = find_role("battery_soc", "sensor.battery_soc");
+    let grid_opt = find_role("grid", "sensor.grid_power");
+
+    let metered_sum: f64 = entities
+        .iter()
+        .filter(|e| e.attributes.get("energy_role").is_none())
+        .filter_map(|e| match (e.unit.as_deref(), e.numeric_value) {
+            (Some("W"), Some(v)) if v > 0.0 => Some(v),
+            (Some("kW"), Some(v)) if v > 0.0 => Some(v * 1000.0),
+            _ => None,
+        })
+        .sum();
+
+    if home_direct.is_none()
+        && solar_opt.is_none()
+        && batt_opt.is_none()
+        && grid_opt.is_none()
+        && metered_sum <= 0.0
+    {
+        return None;
+    }
+
+    let home_w = home_direct.unwrap_or(metered_sum).max(0.0);
+    let solar_w = solar_opt.unwrap_or(0.0).max(0.0);
+    let (battery_discharge_w, battery_charge_w) = match batt_opt {
+        Some(v) if v >= 0.0 => (v, 0.0),
+        Some(v) => (0.0, -v),
+        None => (0.0, 0.0),
+    };
+    let (grid_import_w, grid_export_w) = match grid_opt {
+        Some(v) if v >= 0.0 => (v, 0.0),
+        Some(v) => (0.0, -v),
+        None => {
+            let net = home_w + battery_charge_w - solar_w - battery_discharge_w;
+            if net >= 0.0 { (net, 0.0) } else { (0.0, -net) }
+        }
+    };
+
+    Some(EnergySample {
+        recorded_at: Utc::now(),
+        solar_w,
+        home_w,
+        grid_import_w,
+        grid_export_w,
+        battery_charge_w,
+        battery_discharge_w,
+        battery_soc_pct: batt_soc,
+    })
+}
+
+fn build_bridge_from_record(
+    base: &BridgesConfig,
+    rec: Option<&BridgeConfigRecord>,
+    id: &str,
+) -> Result<Arc<dyn ProtocolBridge>> {
+    match id {
+        "matter" => {
+            let mut cfg = rec
+                .and_then(|r| serde_json::from_value::<MatterBridgeConfig>(r.config.clone()).ok())
+                .unwrap_or_else(|| base.matter.clone());
+            if let Some(r) = rec {
+                cfg.enabled = r.enabled;
+                if !r.endpoint.trim().is_empty() {
+                    cfg.ws_url.clone_from(&r.endpoint);
+                }
+            }
+            if cfg.enabled && !cfg.ws_url.starts_with("ws://") && !cfg.ws_url.starts_with("wss://")
+            {
+                return Err(anyhow!("matter.ws_url must be a ws:// or wss:// URL"));
+            }
+            Ok(MatterBridge::new(cfg))
+        }
+        "zigbee_mqtt" => {
+            let mut cfg = rec
+                .and_then(|r| serde_json::from_value::<ZigbeeMqttConfig>(r.config.clone()).ok())
+                .unwrap_or_else(|| base.zigbee_mqtt.clone());
+            if let Some(r) = rec {
+                cfg.enabled = r.enabled;
+                if !r.endpoint.trim().is_empty() && r.config.get("broker_host").is_none() {
+                    let stripped = r.endpoint.trim().trim_start_matches("mqtt://");
+                    if let Some((host, port_s)) = stripped.rsplit_once(':')
+                        && let Ok(port) = port_s.parse::<u16>()
+                    {
+                        cfg.broker_host = host.to_string();
+                        cfg.broker_port = port;
+                    } else {
+                        cfg.broker_host = stripped.to_string();
+                    }
+                }
+            }
+            if cfg.enabled && cfg.broker_host.trim().is_empty() {
+                return Err(anyhow!("zigbee_mqtt.broker_host is required"));
+            }
+            Ok(ZigbeeMqttBridge::new(cfg))
+        }
+        "zwave" => {
+            let mut cfg = rec
+                .and_then(|r| serde_json::from_value::<ZwaveBridgeConfig>(r.config.clone()).ok())
+                .unwrap_or_else(|| base.zwave.clone());
+            if let Some(r) = rec {
+                cfg.enabled = r.enabled;
+                if !r.endpoint.trim().is_empty() {
+                    cfg.ws_url.clone_from(&r.endpoint);
+                }
+            }
+            if cfg.enabled && !cfg.ws_url.starts_with("ws://") && !cfg.ws_url.starts_with("wss://")
+            {
+                return Err(anyhow!("zwave.ws_url must be a ws:// or wss:// URL"));
+            }
+            Ok(ZwaveBridge::new(cfg))
+        }
+        "esphome" => {
+            let mut cfg = rec
+                .and_then(|r| serde_json::from_value::<EsphomeBridgeConfig>(r.config.clone()).ok())
+                .unwrap_or_else(|| base.esphome.clone());
+            if let Some(r) = rec {
+                cfg.enabled = r.enabled;
+            }
+            Ok(EsphomeBridge::new(cfg))
+        }
+        other => Err(anyhow!("unknown bridge id '{other}'")),
     }
 }
 
@@ -114,7 +434,10 @@ impl CommandExecutor for BridgeManager {
 
         let bridge = self
             .bridges
+            .read()
+            .await
             .get(&entity.bridge_id)
+            .cloned()
             .ok_or_else(|| anyhow!("bridge not registered: {}", entity.bridge_id))?;
 
         let start = std::time::Instant::now();

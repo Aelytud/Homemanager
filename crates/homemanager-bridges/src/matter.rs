@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use tokio::sync::{RwLock, mpsc};
+use tokio::sync::{RwLock, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{info, warn};
 use uuid::Uuid;
@@ -25,7 +25,10 @@ pub struct MatterBridge {
     cfg: MatterBridgeConfig,
     info: RwLock<BridgeInfo>,
     tx_cmd: RwLock<Option<mpsc::UnboundedSender<String>>>,
+    pending_rpc: RwLock<HashMap<String, oneshot::Sender<Result<Value>>>>,
     entity_targets: RwLock<HashMap<String, (u64, u16)>>,
+    known_devices: RwLock<HashSet<String>>,
+    known_entities: RwLock<HashSet<String>>,
 }
 
 impl MatterBridge {
@@ -51,13 +54,16 @@ impl MatterBridge {
                 detail: if cfg.enabled {
                     "Connecting to python-matter-server".to_string()
                 } else {
-                    "Disabled in config/homemanager.yaml".to_string()
+                    "Disabled in homemanager.yaml".to_string()
                 },
                 last_updated: now,
             }),
             cfg,
             tx_cmd: RwLock::new(None),
+            pending_rpc: RwLock::new(HashMap::new()),
             entity_targets: RwLock::new(HashMap::new()),
+            known_devices: RwLock::new(HashSet::new()),
+            known_entities: RwLock::new(HashSet::new()),
         })
     }
 
@@ -68,9 +74,13 @@ impl MatterBridge {
         detail: String,
         version: Option<String>,
     ) {
+        let dev_count = self.known_devices.read().await.len();
+        let ent_count = self.known_entities.read().await.len();
         let mut info = self.info.write().await;
         info.status = status;
         info.detail = detail;
+        info.device_count = dev_count;
+        info.entity_count = ent_count;
         if let Some(v) = version {
             info.version = v;
         }
@@ -78,8 +88,67 @@ impl MatterBridge {
         ctx.registry.upsert_bridge(info.clone()).await;
     }
 
+    async fn refresh_counts(&self, ctx: &BridgeContext) {
+        let dev_count = self.known_devices.read().await.len();
+        let ent_count = self.known_entities.read().await.len();
+        let mut info = self.info.write().await;
+        if info.device_count != dev_count || info.entity_count != ent_count {
+            info.device_count = dev_count;
+            info.entity_count = ent_count;
+            info.last_updated = Utc::now();
+            ctx.registry.upsert_bridge(info.clone()).await;
+        }
+    }
+
+    async fn clear_connection_state(&self) {
+        *self.tx_cmd.write().await = None;
+        let pending = std::mem::take(&mut *self.pending_rpc.write().await);
+        for (_, tx) in pending {
+            let _ = tx.send(Err(anyhow!("matter-server connection closed")));
+        }
+    }
+
+    async fn send_rpc(&self, command: &str, args: Option<Value>) -> Result<Value> {
+        let tx = self
+            .tx_cmd
+            .read()
+            .await
+            .clone()
+            .ok_or_else(|| anyhow!("matter-server is not connected"))?;
+        let msg_id = Uuid::new_v4().to_string();
+        let (resp_tx, resp_rx) = oneshot::channel();
+        self.pending_rpc
+            .write()
+            .await
+            .insert(msg_id.clone(), resp_tx);
+        let mut rpc = json!({
+            "message_id": msg_id,
+            "command": command,
+        });
+        if let Some(a) = args
+            && let Some(obj) = rpc.as_object_mut()
+        {
+            obj.insert("args".to_string(), a);
+        }
+        if let Err(err) = tx.send(rpc.to_string()) {
+            self.pending_rpc.write().await.remove(&msg_id);
+            return Err(err.into());
+        }
+        match tokio::time::timeout(Duration::from_secs(15), resp_rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err(anyhow!("matter RPC channel dropped")),
+            Err(_) => {
+                self.pending_rpc.write().await.remove(&msg_id);
+                Err(anyhow!("matter RPC '{command}' timed out after 15s"))
+            }
+        }
+    }
+
     async fn run_connection(self: &Arc<Self>, ctx: &BridgeContext) -> Result<()> {
-        let (ws_stream, _) = tokio_tungstenite::connect_async(&self.cfg.ws_url).await?;
+        let (ws_stream, _) = tokio::select! {
+            () = ctx.shutdown.cancelled() => return Ok(()),
+            conn = tokio_tungstenite::connect_async(&self.cfg.ws_url) => conn?,
+        };
         let (mut write, mut read) = ws_stream.split();
 
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<String>();
@@ -107,7 +176,15 @@ impl MatterBridge {
         )
         .await;
 
-        while let Some(frame) = read.next().await {
+        let mut loop_err = None;
+        loop {
+            let next = tokio::select! {
+                () = ctx.shutdown.cancelled() => None,
+                frame = read.next() => frame,
+            };
+            let Some(frame) = next else {
+                break;
+            };
             match frame {
                 Ok(Message::Text(txt)) => {
                     if let Ok(val) = serde_json::from_str::<Value>(&txt) {
@@ -116,20 +193,36 @@ impl MatterBridge {
                 }
                 Ok(Message::Close(_)) => break,
                 Err(err) => {
-                    writer.abort();
-                    return Err(err.into());
+                    loop_err = Some(err);
+                    break;
                 }
                 _ => {}
             }
         }
 
         writer.abort();
-        *self.tx_cmd.write().await = None;
+        self.clear_connection_state().await;
+        if let Some(err) = loop_err {
+            return Err(err.into());
+        }
         Ok(())
     }
 
     async fn handle_message(&self, ctx: &BridgeContext, msg: &Value) {
-        // Initial ServerInfoMessage from python-matter-server
+        if let Some(msg_id) = msg.get("message_id").and_then(Value::as_str)
+            && let Some(waiter) = self.pending_rpc.write().await.remove(msg_id)
+        {
+            if let Some(err_code) = msg.get("error_code") {
+                let details = msg
+                    .get("details")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Matter RPC error");
+                let _ = waiter.send(Err(anyhow!("matter error {err_code}: {details}")));
+            } else {
+                let _ = waiter.send(Ok(msg.get("result").cloned().unwrap_or(Value::Null)));
+            }
+        }
+
         if msg.get("fabric_id").is_some() && msg.get("sdk_version").is_some() {
             let sdk = msg
                 .get("sdk_version")
@@ -150,20 +243,26 @@ impl MatterBridge {
             return;
         }
 
-        // Result of start_listening: array of MatterNode objects
         if let Some(nodes) = msg.get("result").and_then(|v| v.as_array()) {
             for node in nodes {
                 self.ingest_node(ctx, node).await;
             }
+            self.refresh_counts(ctx).await;
             return;
         }
 
-        // Event messages: attribute_updated, node_added, node_updated
         if let Some(event) = msg.get("event").and_then(|v| v.as_str()) {
             match event {
                 "node_added" | "node_updated" => {
                     if let Some(data) = msg.get("data") {
                         self.ingest_node(ctx, data).await;
+                        self.refresh_counts(ctx).await;
+                    }
+                }
+                "node_removed" => {
+                    if let Some(node_id) = msg.get("data").and_then(Value::as_u64) {
+                        self.remove_node(ctx, node_id).await;
+                        self.refresh_counts(ctx).await;
                     }
                 }
                 "attribute_updated" => {
@@ -177,6 +276,28 @@ impl MatterBridge {
                 }
                 _ => {}
             }
+        }
+    }
+
+    async fn remove_node(&self, ctx: &BridgeContext, node_id: u64) {
+        let dev_id = format!("matter_{node_id}");
+        self.entity_targets
+            .write()
+            .await
+            .retain(|_, (nid, _)| *nid != node_id);
+        let removed_entities = ctx.registry.list_entities().await;
+        {
+            let mut known_ent = self.known_entities.write().await;
+            for ent in removed_entities {
+                if ent.device_id == dev_id {
+                    known_ent.remove(&ent.id);
+                }
+            }
+        }
+        self.known_devices.write().await.remove(&dev_id);
+        ctx.registry.remove_device(&dev_id).await;
+        if let Err(err) = ctx.store.delete_device(&dev_id).await {
+            warn!(bridge = %self.id, device = %dev_id, error = %err, "failed to delete matter device from store");
         }
     }
 
@@ -213,10 +334,15 @@ impl MatterBridge {
             .to_string();
 
         let dev_id = format!("matter_{node_id}");
+        let existing_area = ctx
+            .registry
+            .get_device(&dev_id)
+            .await
+            .and_then(|d| d.area_id);
         let device = Device {
             id: dev_id.clone(),
             name: label.clone(),
-            area_id: None,
+            area_id: existing_area.clone(),
             protocol: Protocol::Matter,
             bridge_id: self.id.clone(),
             manufacturer: vendor,
@@ -234,15 +360,61 @@ impl MatterBridge {
             metadata: json!({ "node_id": node_id }),
         };
         ctx.registry.upsert_device(device.clone()).await;
-        let _ = ctx.store.upsert_device(&device).await;
+        if let Err(err) = ctx.store.upsert_device(&device).await {
+            warn!(bridge = %self.id, device = %dev_id, error = %err, "failed to persist matter device");
+        }
+        self.known_devices.write().await.insert(dev_id.clone());
 
         if let Some(attr_map) = attrs {
             let entities = parse_matter_entities(node_id, &dev_id, &label, attr_map);
-            let mut targets = self.entity_targets.write().await;
-            for (entity, ep) in entities {
-                targets.insert(entity.id.clone(), (node_id, ep));
+            {
+                let mut targets = self.entity_targets.write().await;
+                let mut known_ent = self.known_entities.write().await;
+                for (entity, ep) in &entities {
+                    targets.insert(entity.id.clone(), (node_id, *ep));
+                    known_ent.insert(entity.id.clone());
+                }
+            }
+            for (mut entity, _) in entities {
+                if entity.area_id.is_none() {
+                    entity.area_id.clone_from(&existing_area);
+                }
                 ctx.registry.upsert_entity(entity.clone()).await;
-                let _ = ctx.store.upsert_entity(&entity).await;
+                if let Err(err) = ctx.store.upsert_entity(&entity).await {
+                    warn!(bridge = %self.id, entity = %entity.id, error = %err, "failed to persist matter entity");
+                }
+            }
+        }
+    }
+
+    async fn record_attr_change(
+        &self,
+        ctx: &BridgeContext,
+        entity_id: &str,
+        state: String,
+        numeric_value: Option<f64>,
+        attrs_patch: Option<Value>,
+    ) {
+        if let Some(ent) = ctx
+            .registry
+            .update_entity_state(entity_id, state, numeric_value, attrs_patch, &self.id)
+            .await
+        {
+            if let Err(err) = ctx.store.upsert_entity(&ent).await {
+                warn!(bridge = %self.id, entity = %ent.id, error = %err, "failed to update matter entity");
+            }
+            if let Err(err) = ctx
+                .store
+                .record_history(&HistoryPoint {
+                    recorded_at: ent.last_updated,
+                    entity_id: ent.id,
+                    state: ent.state,
+                    numeric_value: ent.numeric_value,
+                    attributes: ent.attributes,
+                })
+                .await
+            {
+                warn!(bridge = %self.id, entity = %entity_id, error = %err, "failed to record matter history");
             }
         }
     }
@@ -268,65 +440,107 @@ impl MatterBridge {
             return;
         };
 
-        let now = Utc::now();
         match (cluster, attr_id) {
             (6, 0) => {
                 let on = value.as_bool().unwrap_or(false);
                 let entity_id = format!("matter.node_{node_id}_ep{ep}");
-                if let Some(ent) = ctx
-                    .registry
-                    .update_entity_state(
-                        &entity_id,
-                        if on { "on" } else { "off" }.to_string(),
-                        None,
-                        None,
-                        &self.id,
-                    )
-                    .await
-                {
-                    let _ = ctx
-                        .store
-                        .record_history(&HistoryPoint {
-                            recorded_at: now,
-                            entity_id: ent.id,
-                            state: ent.state,
-                            numeric_value: None,
-                            attributes: ent.attributes,
-                        })
-                        .await;
-                }
+                self.record_attr_change(
+                    ctx,
+                    &entity_id,
+                    if on { "on" } else { "off" }.to_string(),
+                    None,
+                    None,
+                )
+                .await;
             }
             (8, 0) => {
                 if let Some(level) = value.as_u64() {
                     let pct = ((level as f64 / 254.0) * 100.0).round();
                     let entity_id = format!("matter.node_{node_id}_ep{ep}");
-                    let _ = ctx
+                    let existing_state = ctx
                         .registry
-                        .update_entity_state(
-                            &entity_id,
-                            if pct > 0.0 { "on" } else { "off" }.to_string(),
-                            Some(pct),
-                            Some(json!({ "brightness": pct })),
-                            &self.id,
-                        )
-                        .await;
+                        .get_entity(&entity_id)
+                        .await
+                        .map_or_else(|| "off".to_string(), |e| e.state);
+                    self.record_attr_change(
+                        ctx,
+                        &entity_id,
+                        existing_state,
+                        Some(pct),
+                        Some(json!({ "brightness": pct })),
+                    )
+                    .await;
                 }
+            }
+            (768, 7) => {
+                if let Some(mireds) = value.as_u64() {
+                    let entity_id = format!("matter.node_{node_id}_ep{ep}");
+                    let existing_state = ctx
+                        .registry
+                        .get_entity(&entity_id)
+                        .await
+                        .map_or_else(|| "off".to_string(), |e| e.state);
+                    self.record_attr_change(
+                        ctx,
+                        &entity_id,
+                        existing_state,
+                        None,
+                        Some(json!({ "color_temp_mireds": mireds })),
+                    )
+                    .await;
+                }
+            }
+            (257, 0) => {
+                let state = if value.as_u64().unwrap_or(1) == 1 {
+                    "locked"
+                } else {
+                    "unlocked"
+                };
+                self.record_attr_change(
+                    ctx,
+                    &format!("lock.matter_{node_id}_ep{ep}"),
+                    state.to_string(),
+                    None,
+                    None,
+                )
+                .await;
             }
             (1026, 0) => {
                 if let Some(raw) = value.as_f64() {
                     let temp = (raw / 100.0 * 10.0).round() / 10.0;
-                    let entity_id = format!("sensor.matter_{node_id}_ep{ep}_temp");
-                    let _ = ctx
-                        .registry
-                        .update_entity_state(
-                            &entity_id,
-                            format!("{temp:.1}"),
-                            Some(temp),
-                            None,
-                            &self.id,
-                        )
-                        .await;
+                    self.record_attr_change(
+                        ctx,
+                        &format!("sensor.matter_{node_id}_ep{ep}_temp"),
+                        format!("{temp:.1}"),
+                        Some(temp),
+                        None,
+                    )
+                    .await;
                 }
+            }
+            (1029, 0) => {
+                if let Some(raw) = value.as_f64() {
+                    let pct = (raw / 100.0 * 10.0).round() / 10.0;
+                    self.record_attr_change(
+                        ctx,
+                        &format!("sensor.matter_{node_id}_ep{ep}_humidity"),
+                        format!("{pct:.1}"),
+                        Some(pct),
+                        None,
+                    )
+                    .await;
+                }
+            }
+            (1030, 0) => {
+                let occ = value.as_u64().is_some_and(|v| v & 1 != 0);
+                self.record_attr_change(
+                    ctx,
+                    &format!("binary_sensor.matter_{node_id}_ep{ep}_occupancy"),
+                    if occ { "on" } else { "off" }.to_string(),
+                    Some(if occ { 1.0 } else { 0.0 }),
+                    None,
+                )
+                .await;
             }
             _ => {}
         }
@@ -419,6 +633,50 @@ pub fn parse_matter_entities(
                     ep,
                 ));
             }
+        } else if cluster == 1029 && attr_id == 0 {
+            if let Some(raw) = val.as_f64() {
+                let pct = (raw / 100.0 * 10.0).round() / 10.0;
+                out.push((
+                    Entity {
+                        id: format!("sensor.matter_{node_id}_ep{ep}_humidity"),
+                        device_id: device_id.to_string(),
+                        area_id: None,
+                        bridge_id: "matter".to_string(),
+                        protocol: Protocol::Matter,
+                        name: format!("{label} Humidity"),
+                        domain: Domain::Sensor,
+                        state: format!("{pct:.1}"),
+                        numeric_value: Some(pct),
+                        unit: Some("%".into()),
+                        attributes: json!({ "endpoint": ep }),
+                        capabilities: vec![],
+                        last_changed: now,
+                        last_updated: now,
+                    },
+                    ep,
+                ));
+            }
+        } else if cluster == 1030 && attr_id == 0 {
+            let occ = val.as_u64().is_some_and(|v| v & 1 != 0);
+            out.push((
+                Entity {
+                    id: format!("binary_sensor.matter_{node_id}_ep{ep}_occupancy"),
+                    device_id: device_id.to_string(),
+                    area_id: None,
+                    bridge_id: "matter".to_string(),
+                    protocol: Protocol::Matter,
+                    name: format!("{label} Occupancy"),
+                    domain: Domain::BinarySensor,
+                    state: if occ { "on" } else { "off" }.to_string(),
+                    numeric_value: Some(if occ { 1.0 } else { 0.0 }),
+                    unit: None,
+                    attributes: json!({ "endpoint": ep }),
+                    capabilities: vec![],
+                    last_changed: now,
+                    last_updated: now,
+                },
+                ep,
+            ));
         } else if cluster == 257 && attr_id == 0 {
             let state_num = val.as_u64().unwrap_or(1);
             let state = if state_num == 1 { "locked" } else { "unlocked" };
@@ -466,9 +724,14 @@ impl ProtocolBridge for MatterBridge {
         if !self.cfg.enabled {
             return;
         }
-        loop {
+        while !ctx.shutdown.is_cancelled() {
             match self.run_connection(&ctx).await {
-                Ok(()) => info!("matter-server connection closed, reconnecting"),
+                Ok(()) => {
+                    if ctx.shutdown.is_cancelled() {
+                        break;
+                    }
+                    info!("matter-server connection closed, reconnecting");
+                }
                 Err(err) => {
                     warn!(error = %err, endpoint = %self.cfg.ws_url, "matter-server unavailable");
                     self.update_status(
@@ -480,17 +743,14 @@ impl ProtocolBridge for MatterBridge {
                     .await;
                 }
             }
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            tokio::select! {
+                () = ctx.shutdown.cancelled() => break,
+                () = tokio::time::sleep(Duration::from_secs(5)) => {}
+            }
         }
     }
 
     async fn execute(&self, cmd: &EntityCommand) -> Result<()> {
-        let tx = self
-            .tx_cmd
-            .read()
-            .await
-            .clone()
-            .ok_or_else(|| anyhow!("matter-server is not connected"))?;
         let (node_id, endpoint_id) = self
             .entity_targets
             .read()
@@ -518,43 +778,47 @@ impl ProtocolBridge for MatterBridge {
                     json!({ "level": level, "transitionTime": 2 }),
                 )
             }
+            "set_color_temp" => {
+                let mireds = cmd
+                    .params
+                    .get("colorTempMireds")
+                    .or_else(|| cmd.params.get("mireds"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(300);
+                (
+                    768,
+                    "MoveToColorTemperature",
+                    json!({ "colorTemperatureMireds": mireds, "transitionTime": 2 }),
+                )
+            }
             "lock" => (257, "LockDoor", json!({})),
             "unlock" => (257, "UnlockDoor", json!({})),
             other => return Err(anyhow!("unsupported matter command: {other}")),
         };
 
-        let rpc = json!({
-            "message_id": Uuid::new_v4().to_string(),
-            "command": "device_command",
-            "args": {
-                "node_id": node_id,
-                "endpoint_id": endpoint_id,
-                "cluster_id": cluster_id,
-                "command_name": command_name,
-                "payload": payload
-            }
-        });
-        tx.send(rpc.to_string())?;
+        let _ = self
+            .send_rpc(
+                "device_command",
+                Some(json!({
+                    "node_id": node_id,
+                    "endpoint_id": endpoint_id,
+                    "cluster_id": cluster_id,
+                    "command_name": command_name,
+                    "payload": payload
+                })),
+            )
+            .await?;
         Ok(())
     }
 
     async fn start_pairing(&self, req: PairingRequest) -> Result<PairingResponse> {
-        let tx = self
-            .tx_cmd
-            .read()
-            .await
-            .clone()
-            .ok_or_else(|| anyhow!("matter-server is offline — enable matter in homemanager.yaml and start python-matter-server"))?;
         let code = req.code.filter(|c| !c.trim().is_empty()).ok_or_else(|| {
             anyhow!("Matter pairing code (QR or 11-digit manual code) is required")
         })?;
 
-        let rpc = json!({
-            "message_id": Uuid::new_v4().to_string(),
-            "command": "commission_with_code",
-            "args": { "code": code }
-        });
-        tx.send(rpc.to_string())?;
+        let _ = self
+            .send_rpc("commission_with_code", Some(json!({ "code": code })))
+            .await?;
 
         Ok(PairingResponse {
             bridge_id: self.id.clone(),

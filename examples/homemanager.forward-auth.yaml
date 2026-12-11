@@ -28,5 +28,3 @@ bridges:
   matter:
     enabled: true
     ws_url: ws://matter-server:5580/ws
-  simulator:
-    enabled: false

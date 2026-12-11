@@ -1,9 +1,10 @@
 use axum::Json;
 use axum::extract::{Query, State};
+use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use homemanager_core::model::HistoryRange;
+use homemanager_core::model::{DeviceStatus, HistoryRange};
 use homemanager_core::rbac::{PERM_HOME_READ, PERM_LOGS_READ};
 
 use kronos_auth::Principal;
@@ -36,6 +37,7 @@ pub async fn instance(_user: Principal, State(state): State<AppState>) -> Json<V
     Json(json!({
         "name": state.config.instance.name,
         "subtitle": state.config.instance.subtitle,
+        "timezone": state.config.instance.timezone,
         "storage": state.store.backend_name(),
     }))
 }
@@ -63,29 +65,59 @@ pub async fn overview(
 
     let degraded_devices = devices
         .iter()
-        .filter(|d| {
-            matches!(
-                d.status,
-                homemanager_core::model::DeviceStatus::Degraded
-                    | homemanager_core::model::DeviceStatus::Offline
-            )
-        })
+        .filter(|d| matches!(d.status, DeviceStatus::Degraded | DeviceStatus::Offline))
         .count();
     let active_lights = entities
         .iter()
         .filter(|e| e.domain == homemanager_core::model::Domain::Light && e.state == "on")
         .count();
 
-    let office_temp = entities
+    let temp_entity = entities.iter().find(|e| {
+        matches!(e.unit.as_deref(), Some("°C" | "°F" | "C"))
+            && (e.id.contains("temp")
+                || e.attributes.get("device_class").and_then(|v| v.as_str()) == Some("temperature"))
+    });
+    let co2_entity = entities.iter().find(|e| {
+        e.unit.as_deref() == Some("ppm")
+            || e.id.contains("co2")
+            || e.attributes.get("device_class").and_then(|v| v.as_str()) == Some("carbon_dioxide")
+    });
+
+    let mut temp_trend: Vec<f64> = Vec::new();
+    let mut temp_delta = 0.0_f64;
+    if let Some(ent) = temp_entity
+        && let Ok(pts) = state.store.query_history(&ent.id, range).await
+    {
+        let vals: Vec<f64> = pts.into_iter().filter_map(|p| p.numeric_value).collect();
+        if let (Some(&first), Some(&last)) = (vals.first(), vals.last()) {
+            temp_delta = ((last - first) * 10.0).round() / 10.0;
+        }
+        temp_trend = vals.into_iter().rev().take(14).rev().collect();
+    }
+    let temp_val = temp_entity.and_then(|e| e.numeric_value);
+
+    let mut co2_trend: Vec<f64> = Vec::new();
+    let mut co2_delta = 0.0_f64;
+    if let Some(ent) = co2_entity
+        && let Ok(pts) = state.store.query_history(&ent.id, range).await
+    {
+        let vals: Vec<f64> = pts.into_iter().filter_map(|p| p.numeric_value).collect();
+        if let (Some(&first), Some(&last)) = (vals.first(), vals.last()) {
+            co2_delta = (last - first).round();
+        }
+        co2_trend = vals.into_iter().rev().take(14).rev().collect();
+    }
+    let co2_val = co2_entity.and_then(|e| e.numeric_value);
+
+    let energy_trend: Vec<f64> = telemetry.hourly_kwh.iter().map(|b| b.value).collect();
+    let power_trend: Vec<f64> = telemetry
+        .current_w
         .iter()
-        .find(|e| e.id == "sensor.office_temperature")
-        .and_then(|e| e.numeric_value)
-        .unwrap_or(21.2);
-    let office_co2 = entities
-        .iter()
-        .find(|e| e.id == "sensor.office_co2")
-        .and_then(|e| e.numeric_value)
-        .unwrap_or(680.0);
+        .rev()
+        .take(14)
+        .rev()
+        .copied()
+        .collect();
 
     let key_metrics = vec![
         json!({
@@ -95,62 +127,92 @@ pub async fn overview(
             "unit": "W",
             "delta": telemetry.energy_delta_pct,
             "goodWhen": "down",
-            "period": "vs yesterday",
-            "trend": telemetry.current_w.iter().rev().take(14).rev().copied().collect::<Vec<f64>>()
+            "period": "vs prior",
+            "trend": power_trend
         }),
         json!({
             "label": "Energy today",
             "description": "Accumulated since 00:00",
             "value": format!("{:.2}", telemetry.energy_today_kwh),
             "unit": "kWh",
-            "delta": -3.1,
+            "delta": telemetry.energy_delta_pct,
             "goodWhen": "down",
-            "period": "vs avg",
-            "trend": [2.4, 2.6, 2.5, 2.9, 3.1, 2.8, 3.0, 2.7, 2.9, 3.2, 3.0, 2.8, 2.9, telemetry.energy_today_kwh]
+            "period": "vs prior",
+            "trend": energy_trend
         }),
         json!({
-            "label": "Office climate",
-            "description": "AirGradient ONE",
-            "value": format!("{office_temp:.1}"),
-            "unit": "°C",
-            "delta": 0.4,
-            "goodWhen": "up",
-            "period": "vs 6h ago",
-            "trend": [20.5, 20.6, 20.8, 20.7, 20.9, 21.0, 21.1, 21.0, 21.2, 21.1, 21.3, 21.2, 21.1, office_temp]
+            "label": temp_entity.map_or("Temperature", |e| e.name.as_str()),
+            "description": temp_entity.map_or("No temperature sensor configured", |e| e.id.as_str()),
+            "value": temp_val.map(|v| format!("{v:.1}")),
+            "unit": temp_entity.and_then(|e| e.unit.as_deref()).unwrap_or("°C"),
+            "delta": temp_delta,
+            "goodWhen": "neutral",
+            "period": "in range",
+            "trend": temp_trend
         }),
         json!({
-            "label": "Office CO2",
-            "description": "Ventilation target < 1000",
-            "value": format!("{office_co2:.0}"),
+            "label": co2_entity.map_or("Air quality CO2", |e| e.name.as_str()),
+            "description": co2_entity.map_or("No CO2 sensor configured", |e| e.id.as_str()),
+            "value": co2_val.map(|v| format!("{v:.0}")),
             "unit": "ppm",
-            "delta": -6.2,
+            "delta": co2_delta,
             "goodWhen": "down",
-            "period": "vs peak",
-            "trend": [760, 740, 735, 720, 710, 695, 705, 690, 688, 692, 685, 680, 684, office_co2]
+            "period": "in range",
+            "trend": co2_trend
         }),
     ];
 
-    let uptime: Vec<Value> = bridges
-        .iter()
-        .map(|b| {
-            let mut days = Vec::with_capacity(60);
-            for i in 0..60 {
-                if !b.enabled {
-                    days.push(json!("none"));
-                } else if i == 42 && b.id == "zigbee_mqtt" {
-                    days.push(json!({ "state": "degraded", "duration": "6 min restart", "uptime": "99.58 %" }));
-                } else {
-                    days.push(json!("up"));
-                }
-            }
-            json!({
+    let now = Utc::now();
+    let mut uptime = Vec::with_capacity(bridges.len());
+    for b in &bridges {
+        let (started_at, transitions) = state.registry.bridge_uptime_stats(&b.id).await;
+        if !b.enabled {
+            uptime.push(json!({
                 "id": b.id,
                 "label": b.name,
-                "percent": if b.enabled { "99.96 %" } else { "disabled" },
-                "days": days
+                "status": b.status.as_str(),
+                "percent": "disabled",
+                "events": [],
+                "days": []
+            }));
+            continue;
+        }
+        let total_ms = (now - started_at).num_milliseconds().max(1) as f64;
+        let mut online_ms = 0.0_f64;
+        for (idx, (ts, status, _)) in transitions.iter().enumerate() {
+            let end = transitions
+                .get(idx + 1)
+                .map_or(now, |(next_ts, _, _)| *next_ts);
+            if *status == DeviceStatus::Online {
+                online_ms += (end - *ts).num_milliseconds().max(0) as f64;
+            }
+        }
+        let pct = (online_ms / total_ms * 100.0).clamp(0.0, 100.0);
+        let events: Vec<Value> = transitions
+            .iter()
+            .rev()
+            .take(10)
+            .map(|(ts, st, detail)| {
+                json!({
+                    "at": ts,
+                    "state": st.as_str(),
+                    "detail": detail,
+                })
             })
-        })
-        .collect();
+            .collect();
+        uptime.push(json!({
+            "id": b.id,
+            "label": b.name,
+            "status": b.status.as_str(),
+            "percent": format!("{pct:.2} %"),
+            "events": events,
+            "days": [match b.status {
+                DeviceStatus::Online => json!("up"),
+                DeviceStatus::Degraded | DeviceStatus::Pairing => json!({ "state": b.status.as_str(), "detail": b.detail }),
+                DeviceStatus::Offline => json!("down"),
+            }]
+        }));
+    }
 
     Ok(Json(json!({
         "summary": {

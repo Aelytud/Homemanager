@@ -48,6 +48,10 @@ impl Default for Config {
 pub struct InstanceConfig {
     pub name: String,
     pub subtitle: String,
+    /// Fixed UTC offset for local day/schedule calculations (e.g. `"UTC"`, `"Z"`, `"+01:00"`, `"-05:00"`).
+    pub timezone: String,
+    /// Days to retain `entity_history`, `energy_samples`, and `automation_runs` (minimum 1).
+    pub history_retention_days: u32,
 }
 
 impl Default for InstanceConfig {
@@ -55,8 +59,31 @@ impl Default for InstanceConfig {
         Self {
             name: "homemanager".to_string(),
             subtitle: "home".to_string(),
+            timezone: "UTC".to_string(),
+            history_retention_days: 90,
         }
     }
+}
+
+impl InstanceConfig {
+    /// Parses `timezone` (`"UTC"`, `"Z"`, or `±HH:MM`) into a [`chrono::FixedOffset`].
+    pub fn utc_offset(&self) -> anyhow::Result<chrono::FixedOffset> {
+        parse_utc_offset(&self.timezone)
+    }
+}
+
+fn parse_utc_offset(raw: &str) -> anyhow::Result<chrono::FixedOffset> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("utc")
+        || trimmed.eq_ignore_ascii_case("z")
+    {
+        return chrono::FixedOffset::east_opt(0)
+            .ok_or_else(|| anyhow::anyhow!("invalid UTC offset"));
+    }
+    trimmed.parse::<chrono::FixedOffset>().map_err(|e| {
+        anyhow::anyhow!("invalid instance.timezone '{raw}' (use UTC, Z, or ±HH:MM): {e}")
+    })
 }
 
 /// The home definition: `areas.yaml`, `automations.yaml`, `scenes.yaml`.
@@ -85,6 +112,18 @@ impl kronos_config::AppConfig for Config {
             self.auth.validate(v, self.server.public_url.is_some());
         });
         v.section("database", |v| self.database.validate(v, false));
+        v.section("instance", |v| {
+            v.check(
+                self.instance.utc_offset().is_ok(),
+                "timezone",
+                "must be UTC, Z, or ±HH:MM",
+            );
+            v.check(
+                self.instance.history_retention_days >= 1,
+                "history_retention_days",
+                "must be >= 1",
+            );
+        });
         v.section("home", |v| {
             v.check(!self.home.dir.as_os_str().is_empty(), "dir", "required");
         });
@@ -137,8 +176,6 @@ pub struct BridgesConfig {
     pub zwave: ZwaveBridgeConfig,
     #[serde(default)]
     pub esphome: EsphomeBridgeConfig,
-    #[serde(default)]
-    pub simulator: SimulatorConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
@@ -258,21 +295,4 @@ pub struct EsphomeNodeConfig {
 
 fn default_esphome_port() -> u16 {
     6053
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct SimulatorConfig {
-    #[serde(default = "default_sim_enabled")]
-    pub enabled: bool,
-}
-
-impl Default for SimulatorConfig {
-    fn default() -> Self {
-        Self { enabled: true }
-    }
-}
-
-fn default_sim_enabled() -> bool {
-    true
 }

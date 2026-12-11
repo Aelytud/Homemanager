@@ -26,6 +26,17 @@ impl Protocol {
             Self::Virtual => "virtual",
         }
     }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "matter" => Self::Matter,
+            "zigbee" => Self::Zigbee,
+            "zwave" => Self::Zwave,
+            "esphome" => Self::Esphome,
+            "mqtt" => Self::Mqtt,
+            _ => Self::Virtual,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -58,6 +69,21 @@ impl Domain {
             Self::Scene => "scene",
         }
     }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "light" => Self::Light,
+            "switch" => Self::Switch,
+            "binary_sensor" => Self::BinarySensor,
+            "climate" => Self::Climate,
+            "cover" => Self::Cover,
+            "lock" => Self::Lock,
+            "fan" => Self::Fan,
+            "power" => Self::Power,
+            "scene" => Self::Scene,
+            _ => Self::Sensor,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +102,15 @@ impl DeviceStatus {
             Self::Degraded => "degraded",
             Self::Offline => "offline",
             Self::Pairing => "pairing",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "online" => Self::Online,
+            "degraded" => Self::Degraded,
+            "pairing" => Self::Pairing,
+            _ => Self::Offline,
         }
     }
 }
@@ -181,6 +216,18 @@ impl HistoryRange {
             Self::Day30 => 24 * 30,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeConfigRecord {
+    pub id: String,
+    pub protocol: Protocol,
+    pub endpoint: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub config: Value,
+    pub updated_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

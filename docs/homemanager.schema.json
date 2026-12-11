@@ -72,9 +72,6 @@
           "enabled": false,
           "ws_url": "ws://127.0.0.1:5580/ws"
         },
-        "simulator": {
-          "enabled": true
-        },
         "zigbee_mqtt": {
           "base_topic": "zigbee2mqtt",
           "broker_host": "127.0.0.1",
@@ -110,8 +107,10 @@
     "instance": {
       "$ref": "#/$defs/InstanceConfig",
       "default": {
+        "history_retention_days": 90,
         "name": "homemanager",
-        "subtitle": "home"
+        "subtitle": "home",
+        "timezone": "UTC"
       }
     },
     "rbac": {
@@ -248,12 +247,6 @@
           "default": {
             "enabled": false,
             "ws_url": "ws://127.0.0.1:5580/ws"
-          }
-        },
-        "simulator": {
-          "$ref": "#/$defs/SimulatorConfig",
-          "default": {
-            "enabled": true
           }
         },
         "zigbee_mqtt": {
@@ -494,6 +487,13 @@
       "description": "How the instance presents itself in the UI.",
       "type": "object",
       "properties": {
+        "history_retention_days": {
+          "description": "Days to retain `entity_history`, `energy_samples`, and `automation_runs` (minimum 1).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 90,
+          "minimum": 0
+        },
         "name": {
           "type": "string",
           "default": "homemanager"
@@ -501,6 +501,11 @@
         "subtitle": {
           "type": "string",
           "default": "home"
+        },
+        "timezone": {
+          "description": "Fixed UTC offset for local day/schedule calculations (e.g. `\"UTC\"`, `\"Z\"`, `\"+01:00\"`, `\"-05:00\"`).",
+          "type": "string",
+          "default": "UTC"
         }
       },
       "additionalProperties": false
@@ -818,16 +823,6 @@
           "format": "uint64",
           "default": 28800,
           "minimum": 0
-        }
-      },
-      "additionalProperties": false
-    },
-    "SimulatorConfig": {
-      "type": "object",
-      "properties": {
-        "enabled": {
-          "type": "boolean",
-          "default": true
         }
       },
       "additionalProperties": false

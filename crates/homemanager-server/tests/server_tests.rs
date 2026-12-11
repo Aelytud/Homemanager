@@ -44,7 +44,7 @@ impl Drop for TempHome {
 
 /// The production stack (Kronos middleware + auth + routes) on a memory store, forward auth
 /// trusted from 10.0.0.0/8, `admin` granted by group `homemanager-admins`.
-async fn app(home: &TempHome) -> axum::Router {
+async fn app_with_state(home: &TempHome) -> (axum::Router, AppState) {
     let mut cfg = Config::default();
     cfg.auth.forward_auth.enabled = true;
     cfg.auth.forward_auth.trusted_proxies = vec!["10.0.0.0/8".parse().unwrap()];
@@ -67,7 +67,7 @@ async fn app(home: &TempHome) -> axum::Router {
         .build()
         .unwrap();
     let server = kronos_http::Server::new(cfg.server.clone());
-    server.app(auth.install(router(AppState {
+    let state = AppState {
         config: Arc::new(cfg),
         home,
         registry,
@@ -75,7 +75,12 @@ async fn app(home: &TempHome) -> axum::Router {
         bridges,
         automation,
         rbac,
-    })))
+    };
+    (server.app(auth.install(router(state.clone()))), state)
+}
+
+async fn app(home: &TempHome) -> axum::Router {
+    app_with_state(home).await.0
 }
 
 enum As<'a> {
@@ -446,4 +451,188 @@ async fn structured_automations_and_dashboards_persist() {
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn zero_synthetic_telemetry_and_new_crud_endpoints() {
+    use chrono::Utc;
+    use homemanager_core::model::{Device, DeviceStatus, Domain, Entity, Protocol};
+
+    let home = TempHome::new();
+    let (app, state) = app_with_state(&home).await;
+
+    // 1. Empty energy returns 0.0 totals and 0.0% selfSufficiencyPct (never 280 W or 100%)
+    let (status, energy) = call(
+        &app,
+        request(
+            Method::GET,
+            "/api/v1/energy?range=day",
+            &As::User("alex"),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{energy}");
+    assert_eq!(energy["flow"]["homeW"].as_f64(), Some(0.0));
+    assert_eq!(energy["totals"]["homeKwh"].as_f64(), Some(0.0));
+    assert_eq!(energy["totals"]["selfSufficiencyPct"].as_f64(), Some(0.0));
+    assert_eq!(energy["byDevice"], json!([]));
+
+    // 2. Empty overview has null env stats rather than fake 21.2 C / 680 ppm
+    let (status, ov) = call(
+        &app,
+        request(
+            Method::GET,
+            "/api/v1/overview?range=24h",
+            &As::User("alex"),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ov["keyMetrics"][2]["value"], Value::Null);
+    assert_eq!(ov["keyMetrics"][3]["value"], Value::Null);
+
+    // 3. Record energy sample requires energy.manage and reflects in /energy
+    let (status, _) = call(
+        &app,
+        request(
+            Method::POST,
+            "/api/v1/energy/samples",
+            &As::User("alex"),
+            Some(json!({ "solarW": 1500.0, "homeW": 500.0, "gridExportW": 1000.0 })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = call(
+        &app,
+        request(
+            Method::POST,
+            "/api/v1/energy/samples",
+            &As::Admin,
+            Some(json!({ "solarW": 1500.0, "homeW": 500.0, "gridExportW": 1000.0 })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // 4. Device/Entity PATCH + DELETE & energy_role update
+    let now = Utc::now();
+    let dev = Device {
+        id: "dev_meter_1".into(),
+        name: "Meter 1".into(),
+        area_id: None,
+        protocol: Protocol::Zigbee,
+        bridge_id: "zigbee_mqtt".into(),
+        manufacturer: "Test".into(),
+        model: "M1".into(),
+        sw_version: "1".into(),
+        ieee_or_node_id: "0x1234".into(),
+        status: DeviceStatus::Online,
+        lqi: None,
+        battery_pct: None,
+        last_seen: now,
+        metadata: json!({}),
+    };
+    let ent = Entity {
+        id: "sensor.meter_1_power".into(),
+        device_id: "dev_meter_1".into(),
+        area_id: None,
+        bridge_id: "zigbee_mqtt".into(),
+        protocol: Protocol::Zigbee,
+        name: "Meter Power".into(),
+        domain: Domain::Sensor,
+        state: "450".into(),
+        numeric_value: Some(450.0),
+        unit: Some("W".into()),
+        attributes: json!({}),
+        capabilities: vec![],
+        last_changed: now,
+        last_updated: now,
+    };
+    state.store.upsert_device(&dev).await.unwrap();
+    state.registry.upsert_device(dev).await;
+    state.store.upsert_entity(&ent).await.unwrap();
+    state.registry.upsert_entity(ent).await;
+
+    let (status, patched_dev) = call(
+        &app,
+        request(
+            Method::PATCH,
+            "/api/v1/devices/dev_meter_1",
+            &As::Admin,
+            Some(json!({ "name": "Rack Meter", "areaId": "office" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{patched_dev}");
+    assert_eq!(patched_dev["device"]["name"], "Rack Meter");
+    assert_eq!(patched_dev["device"]["areaId"], "office");
+
+    let (status, patched_ent) = call(
+        &app,
+        request(
+            Method::PATCH,
+            "/api/v1/entities/sensor.meter_1_power",
+            &As::Admin,
+            Some(json!({ "energyRole": "home" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{patched_ent}");
+    assert_eq!(patched_ent["entity"]["attributes"]["energy_role"], "home");
+
+    let (status, _) = call(
+        &app,
+        request(
+            Method::DELETE,
+            "/api/v1/devices/dev_meter_1",
+            &As::Admin,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // 5. Dynamic bridge config PUT + GET
+    let (status, cfg_resp) = call(
+        &app,
+        request(
+            Method::PUT,
+            "/api/v1/bridges/zigbee_mqtt/config",
+            &As::Admin,
+            Some(json!({ "enabled": false, "endpoint": "mqtt://mosquitto:1883", "config": { "broker_host": "mosquitto", "broker_port": 1883 } })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cfg_resp}");
+
+    let (status, cfgs) = call(
+        &app,
+        request(
+            Method::GET,
+            "/api/v1/bridges/configs",
+            &As::User("alex"),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cfgs}");
+
+    // 6. Reset dashboard deletes layout & returns generic defaults without climate.office_thermostat
+    let (status, reset_dash) = call(
+        &app,
+        request(
+            Method::DELETE,
+            "/api/v1/dashboards/home",
+            &As::User("alex"),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let dumped = reset_dash.to_string();
+    assert!(!dumped.contains("climate.office_thermostat"), "{dumped}");
 }

@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,15 +8,16 @@ use chrono::Utc;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, mpsc};
 use tracing::{info, warn};
 
 use homemanager_core::config::{EsphomeBridgeConfig, EsphomeNodeConfig};
 use homemanager_core::model::{
-    BridgeInfo, Device, DeviceStatus, Entity, EntityCommand, PairingRequest, PairingResponse,
-    Protocol,
+    BridgeInfo, Device, DeviceStatus, Domain, Entity, EntityCommand, HistoryPoint, PairingRequest,
+    PairingResponse, Protocol,
 };
 
+use crate::zigbee_mqtt::slugify;
 use crate::{BridgeContext, ProtocolBridge};
 
 // Minimal ESPHome Native API plaintext wire framing helpers (zero protoc dependency)
@@ -77,6 +79,18 @@ pub fn encode_proto_uint32(field_num: u64, v: u32, out: &mut Vec<u8>) {
     encode_varint(u64::from(v), out);
 }
 
+fn encode_proto_fixed32(field_num: u64, v: u32, out: &mut Vec<u8>) {
+    encode_varint((field_num << 3) | 5, out);
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn encode_proto_bool(field_num: u64, v: bool, out: &mut Vec<u8>) {
+    if v {
+        encode_varint(field_num << 3, out);
+        out.push(1);
+    }
+}
+
 pub fn build_hello_request(client_info: &str) -> Vec<u8> {
     let mut payload = Vec::new();
     encode_proto_string(1, client_info, &mut payload);
@@ -91,10 +105,99 @@ pub fn build_connect_request(password: &str) -> Vec<u8> {
     encode_frame(3, &payload)
 }
 
+enum ProtoVal<'a> {
+    Varint(u64),
+    Fixed32(u32),
+    Fixed64,
+    Bytes(&'a [u8]),
+}
+
+fn decode_proto_fields(payload: &[u8]) -> Result<Vec<(u64, ProtoVal<'_>)>> {
+    let mut out = Vec::new();
+    let mut idx = 0;
+    while idx < payload.len() {
+        let tag = decode_varint(payload, &mut idx)?;
+        let field_num = tag >> 3;
+        let wire = tag & 0x07;
+        match wire {
+            0 => {
+                let v = decode_varint(payload, &mut idx)?;
+                out.push((field_num, ProtoVal::Varint(v)));
+            }
+            1 => {
+                if idx + 8 > payload.len() {
+                    bail!("unexpected EOF reading fixed64");
+                }
+                idx += 8;
+                out.push((field_num, ProtoVal::Fixed64));
+            }
+            2 => {
+                let len = usize::try_from(decode_varint(payload, &mut idx)?)
+                    .map_err(|_| anyhow!("length overflow"))?;
+                if idx + len > payload.len() {
+                    bail!("unexpected EOF reading bytes field");
+                }
+                out.push((field_num, ProtoVal::Bytes(&payload[idx..idx + len])));
+                idx += len;
+            }
+            5 => {
+                if idx + 4 > payload.len() {
+                    bail!("unexpected EOF reading fixed32");
+                }
+                let bytes: [u8; 4] = payload[idx..idx + 4]
+                    .try_into()
+                    .map_err(|_| anyhow!("slice len"))?;
+                idx += 4;
+                out.push((field_num, ProtoVal::Fixed32(u32::from_le_bytes(bytes))));
+            }
+            other => bail!("unsupported protobuf wire type {other}"),
+        }
+    }
+    Ok(out)
+}
+
+fn decode_next_frame(buf: &mut Vec<u8>) -> Result<Option<(u64, Vec<u8>)>> {
+    if buf.is_empty() {
+        return Ok(None);
+    }
+    if buf[0] == 0x01 {
+        bail!("Noise-encrypted ESPHome Native API (0x01) is not supported; use plaintext API");
+    }
+    if buf[0] != 0x00 {
+        bail!("unexpected ESPHome preamble byte 0x{:02x}", buf[0]);
+    }
+    let mut idx = 1;
+    let Ok(len_u64) = decode_varint(buf, &mut idx) else {
+        return Ok(None);
+    };
+    let Ok(msg_type) = decode_varint(buf, &mut idx) else {
+        return Ok(None);
+    };
+    let len = usize::try_from(len_u64).map_err(|_| anyhow!("frame too large"))?;
+    if buf.len() < idx + len {
+        return Ok(None);
+    }
+    let payload = buf[idx..idx + len].to_vec();
+    buf.drain(..idx + len);
+    Ok(Some((msg_type, payload)))
+}
+
+#[derive(Clone)]
+struct EsphomeTarget {
+    node_id: String,
+    key: u32,
+    domain: Domain,
+}
+
 pub struct EsphomeBridge {
     id: String,
     cfg: EsphomeBridgeConfig,
     info: RwLock<BridgeInfo>,
+    node_tx: RwLock<HashMap<String, mpsc::UnboundedSender<Vec<u8>>>>,
+    entity_keys: RwLock<HashMap<(String, u32), String>>,
+    entity_targets: RwLock<HashMap<String, EsphomeTarget>>,
+    known_devices: RwLock<HashSet<String>>,
+    known_entities: RwLock<HashSet<String>>,
 }
 
 impl EsphomeBridge {
@@ -120,25 +223,275 @@ impl EsphomeBridge {
                 detail: if cfg.enabled {
                     "Connecting to ESPHome nodes on port 6053".to_string()
                 } else {
-                    "Disabled in config/homemanager.yaml".to_string()
+                    "Disabled in homemanager.yaml".to_string()
                 },
                 last_updated: now,
             }),
             cfg,
+            node_tx: RwLock::new(HashMap::new()),
+            entity_keys: RwLock::new(HashMap::new()),
+            entity_targets: RwLock::new(HashMap::new()),
+            known_devices: RwLock::new(HashSet::new()),
+            known_entities: RwLock::new(HashSet::new()),
         })
+    }
+
+    async fn update_status(&self, ctx: &BridgeContext, status: DeviceStatus, detail: String) {
+        let dev_count = self.known_devices.read().await.len();
+        let ent_count = self.known_entities.read().await.len();
+        let mut info = self.info.write().await;
+        info.status = status;
+        info.detail = detail;
+        info.device_count = dev_count;
+        info.entity_count = ent_count;
+        info.last_updated = Utc::now();
+        ctx.registry.upsert_bridge(info.clone()).await;
+    }
+
+    async fn refresh_counts(&self, ctx: &BridgeContext) {
+        let dev_count = self.known_devices.read().await.len();
+        let ent_count = self.known_entities.read().await.len();
+        let mut info = self.info.write().await;
+        if info.device_count != dev_count || info.entity_count != ent_count {
+            info.device_count = dev_count;
+            info.entity_count = ent_count;
+            info.last_updated = Utc::now();
+            ctx.registry.upsert_bridge(info.clone()).await;
+        }
+    }
+
+    async fn handle_frame(
+        &self,
+        ctx: &BridgeContext,
+        node: &EsphomeNodeConfig,
+        tx: &mpsc::UnboundedSender<Vec<u8>>,
+        msg_type: u64,
+        payload: &[u8],
+    ) {
+        if msg_type == 7 {
+            let _ = tx.send(encode_frame(8, &[])); // PongResponse
+            return;
+        }
+
+        let Ok(fields) = decode_proto_fields(payload) else {
+            return;
+        };
+
+        let find_str = |num: u64| -> Option<String> {
+            fields.iter().find_map(|(n, v)| match (*n == num, v) {
+                (true, ProtoVal::Bytes(b)) => Some(String::from_utf8_lossy(b).into_owned()),
+                _ => None,
+            })
+        };
+        let find_u32 = |num: u64| -> Option<u32> {
+            fields.iter().find_map(|(n, v)| match (*n == num, v) {
+                (true, ProtoVal::Fixed32(x)) => Some(*x),
+                (true, ProtoVal::Varint(x)) => u32::try_from(*x).ok(),
+                _ => None,
+            })
+        };
+        let find_bool = |num: u64| -> bool {
+            fields
+                .iter()
+                .any(|(n, v)| matches!((*n == num, v), (true, ProtoVal::Varint(x)) if *x != 0))
+        };
+        let find_f32 = |num: u64| -> Option<f64> {
+            fields.iter().find_map(|(n, v)| match (*n == num, v) {
+                (true, ProtoVal::Fixed32(bits)) => {
+                    let f = f32::from_bits(*bits);
+                    f.is_finite().then_some(f64::from(f))
+                }
+                _ => None,
+            })
+        };
+
+        match msg_type {
+            12 | 15 | 16 | 17 => {
+                let domain = match msg_type {
+                    12 => Domain::BinarySensor,
+                    15 => Domain::Light,
+                    16 => Domain::Sensor,
+                    _ => Domain::Switch,
+                };
+                let Some(key) = find_u32(2) else {
+                    return;
+                };
+                let obj_id = find_str(1).unwrap_or_else(|| format!("{key}"));
+                let name = find_str(3)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| obj_id.clone());
+                let unit = (msg_type == 16)
+                    .then(|| find_str(6).filter(|s| !s.is_empty()))
+                    .flatten();
+                let entity_id = format!(
+                    "{}.{}_{}",
+                    domain.as_str(),
+                    slugify(&node.id),
+                    slugify(&obj_id)
+                );
+                let now = Utc::now();
+                let caps = match domain {
+                    Domain::Switch | Domain::Light => vec!["on_off".to_string()],
+                    _ => vec![],
+                };
+                let entity = Entity {
+                    id: entity_id.clone(),
+                    device_id: node.id.clone(),
+                    area_id: node.area_id.clone(),
+                    bridge_id: self.id.clone(),
+                    protocol: Protocol::Esphome,
+                    name,
+                    domain,
+                    state: if matches!(domain, Domain::Sensor) {
+                        "0".to_string()
+                    } else {
+                        "off".to_string()
+                    },
+                    numeric_value: None,
+                    unit,
+                    attributes: json!({ "key": key, "object_id": obj_id }),
+                    capabilities: caps,
+                    last_changed: now,
+                    last_updated: now,
+                };
+                self.entity_keys
+                    .write()
+                    .await
+                    .insert((node.id.clone(), key), entity_id.clone());
+                self.entity_targets.write().await.insert(
+                    entity_id.clone(),
+                    EsphomeTarget {
+                        node_id: node.id.clone(),
+                        key,
+                        domain,
+                    },
+                );
+                ctx.registry.upsert_entity(entity.clone()).await;
+                if let Err(err) = ctx.store.upsert_entity(&entity).await {
+                    warn!(bridge = %self.id, entity = %entity.id, error = %err, "failed to persist esphome entity");
+                }
+                self.known_entities.write().await.insert(entity.id);
+                self.refresh_counts(ctx).await;
+            }
+            21 | 24 | 26 => {
+                let Some(key) = find_u32(1) else {
+                    return;
+                };
+                let Some(entity_id) = self
+                    .entity_keys
+                    .read()
+                    .await
+                    .get(&(node.id.clone(), key))
+                    .cloned()
+                else {
+                    return;
+                };
+                let on = find_bool(2);
+                let num = matches!(msg_type, 21).then_some(if on { 1.0 } else { 0.0 });
+                if let Some(updated) = ctx
+                    .registry
+                    .update_entity_state(
+                        &entity_id,
+                        if on { "on" } else { "off" }.to_string(),
+                        num,
+                        None,
+                        &self.id,
+                    )
+                    .await
+                {
+                    if let Err(err) = ctx.store.upsert_entity(&updated).await {
+                        warn!(bridge = %self.id, entity = %updated.id, error = %err, "failed to update esphome entity");
+                    }
+                    if let Err(err) = ctx
+                        .store
+                        .record_history(&HistoryPoint {
+                            recorded_at: updated.last_updated,
+                            entity_id: updated.id,
+                            state: updated.state,
+                            numeric_value: updated.numeric_value,
+                            attributes: updated.attributes,
+                        })
+                        .await
+                    {
+                        warn!(bridge = %self.id, entity = %entity_id, error = %err, "failed to record esphome history");
+                    }
+                }
+            }
+            25 => {
+                let Some(key) = find_u32(1) else {
+                    return;
+                };
+                let Some(val) = find_f32(2) else {
+                    return;
+                };
+                let Some(entity_id) = self
+                    .entity_keys
+                    .read()
+                    .await
+                    .get(&(node.id.clone(), key))
+                    .cloned()
+                else {
+                    return;
+                };
+                let rounded = (val * 100.0).round() / 100.0;
+                if let Some(updated) = ctx
+                    .registry
+                    .update_entity_state(
+                        &entity_id,
+                        format!("{rounded}"),
+                        Some(rounded),
+                        None,
+                        &self.id,
+                    )
+                    .await
+                {
+                    if let Err(err) = ctx.store.upsert_entity(&updated).await {
+                        warn!(bridge = %self.id, entity = %updated.id, error = %err, "failed to update esphome sensor");
+                    }
+                    if let Err(err) = ctx
+                        .store
+                        .record_history(&HistoryPoint {
+                            recorded_at: updated.last_updated,
+                            entity_id: updated.id,
+                            state: updated.state,
+                            numeric_value: updated.numeric_value,
+                            attributes: updated.attributes,
+                        })
+                        .await
+                    {
+                        warn!(bridge = %self.id, entity = %entity_id, error = %err, "failed to record esphome sensor history");
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     async fn connect_node(&self, ctx: &BridgeContext, node: &EsphomeNodeConfig) -> Result<()> {
         let addr = format!("{}:{}", node.host, node.port);
-        let mut stream = TcpStream::connect(&addr).await?;
-        stream
-            .write_all(&build_hello_request("homemanager"))
-            .await?;
-        stream
-            .write_all(&build_connect_request(&node.password))
-            .await?;
-        stream.write_all(&encode_frame(11, &[])).await?; // ListEntitiesRequest
-        stream.write_all(&encode_frame(20, &[])).await?; // SubscribeStatesRequest
+        let stream = tokio::select! {
+            () = ctx.shutdown.cancelled() => return Ok(()),
+            res = TcpStream::connect(&addr) => res?,
+        };
+        let (mut reader, mut writer) = stream.into_split();
+        let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        self.node_tx
+            .write()
+            .await
+            .insert(node.id.clone(), tx.clone());
+
+        let write_task = tokio::spawn(async move {
+            while let Some(frame) = rx.recv().await {
+                if writer.write_all(&frame).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let _ = tx.send(build_hello_request("homemanager"));
+        let _ = tx.send(build_connect_request(&node.password));
+        let _ = tx.send(encode_frame(11, &[])); // ListEntitiesRequest
+        let _ = tx.send(encode_frame(20, &[])); // SubscribeStatesRequest
 
         let device = Device {
             id: node.id.clone(),
@@ -149,30 +502,69 @@ impl EsphomeBridge {
             manufacturer: "ESPHome".to_string(),
             model: "ESP32 / ESP8266".to_string(),
             sw_version: "native-api".to_string(),
-            ieee_or_node_id: addr.clone(),
+            ieee_or_node_id: addr,
             status: DeviceStatus::Online,
             lqi: None,
             battery_pct: None,
             last_seen: Utc::now(),
             metadata: json!({ "host": node.host, "port": node.port }),
         };
-        ctx.registry.upsert_device(device).await;
+        ctx.registry.upsert_device(device.clone()).await;
+        if let Err(err) = ctx.store.upsert_device(&device).await {
+            warn!(bridge = %self.id, device = %device.id, error = %err, "failed to persist esphome device");
+        }
+        self.known_devices.write().await.insert(node.id.clone());
+        self.update_status(
+            ctx,
+            DeviceStatus::Online,
+            format!(
+                "Connected to {} node(s)",
+                self.known_devices.read().await.len()
+            ),
+        )
+        .await;
 
+        let mut acc = Vec::with_capacity(4096);
         let mut buf = [0u8; 2048];
+        let mut res = Ok(());
         loop {
             tokio::select! {
-                res = stream.read(&mut buf) => {
-                    let n = res?;
-                    if n == 0 {
-                        break;
+                () = ctx.shutdown.cancelled() => break,
+                read_res = reader.read(&mut buf) => {
+                    match read_res {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            acc.extend_from_slice(&buf[..n]);
+                            loop {
+                                match decode_next_frame(&mut acc) {
+                                    Ok(Some((msg_type, payload))) => {
+                                        self.handle_frame(ctx, node, &tx, msg_type, &payload).await;
+                                    }
+                                    Ok(None) => break,
+                                    Err(err) => {
+                                        res = Err(err);
+                                        break;
+                                    }
+                                }
+                            }
+                            if res.is_err() {
+                                break;
+                            }
+                        }
+                        Err(err) => {
+                            res = Err(err.into());
+                            break;
+                        }
                     }
                 }
                 () = tokio::time::sleep(Duration::from_secs(20)) => {
-                    stream.write_all(&encode_frame(7, &[])).await?; // PingRequest
+                    let _ = tx.send(encode_frame(7, &[])); // PingRequest
                 }
             }
         }
-        Ok(())
+        write_task.abort();
+        self.node_tx.write().await.remove(&node.id);
+        res
     }
 }
 
@@ -199,21 +591,71 @@ impl ProtocolBridge for EsphomeBridge {
             let bridge = Arc::clone(&self);
             let node_ctx = ctx.clone();
             tokio::spawn(async move {
-                loop {
+                while !node_ctx.shutdown.is_cancelled() {
                     match bridge.connect_node(&node_ctx, &node).await {
-                        Ok(()) => info!(node = %node.id, "esphome connection closed"),
+                        Ok(()) => {
+                            if node_ctx.shutdown.is_cancelled() {
+                                break;
+                            }
+                            info!(node = %node.id, "esphome connection closed");
+                        }
                         Err(err) => {
-                            warn!(node = %node.id, error = %err, "esphome node unreachable");
+                            warn!(node = %node.id, error = %err, "esphome node error");
+                            bridge
+                                .update_status(
+                                    &node_ctx,
+                                    DeviceStatus::Degraded,
+                                    format!("Node {}: {err}", node.id),
+                                )
+                                .await;
                         }
                     }
-                    tokio::time::sleep(Duration::from_secs(8)).await;
+                    tokio::select! {
+                        () = node_ctx.shutdown.cancelled() => break,
+                        () = tokio::time::sleep(Duration::from_secs(8)) => {}
+                    }
                 }
             });
         }
     }
 
-    async fn execute(&self, _cmd: &EntityCommand) -> Result<()> {
-        Err(anyhow!("ESPHome node is offline"))
+    async fn execute(&self, cmd: &EntityCommand) -> Result<()> {
+        let target = self
+            .entity_targets
+            .read()
+            .await
+            .get(&cmd.entity_id)
+            .cloned()
+            .ok_or_else(|| anyhow!("unknown ESPHome entity {}", cmd.entity_id))?;
+        let tx = self
+            .node_tx
+            .read()
+            .await
+            .get(&target.node_id)
+            .cloned()
+            .ok_or_else(|| anyhow!("ESPHome node '{}' is offline", target.node_id))?;
+
+        let desired_on = match cmd.action.as_str() {
+            "turn_on" => true,
+            "turn_off" => false,
+            other => return Err(anyhow!("unsupported ESPHome action: {other}")),
+        };
+        let mut payload = Vec::new();
+        encode_proto_fixed32(1, target.key, &mut payload);
+        let msg_type = match target.domain {
+            Domain::Light => {
+                encode_proto_bool(2, true, &mut payload); // has_state
+                encode_proto_bool(3, desired_on, &mut payload); // state
+                32
+            }
+            Domain::Switch => {
+                encode_proto_bool(2, desired_on, &mut payload); // state
+                33
+            }
+            _ => return Err(anyhow!("entity {} is read-only", cmd.entity_id)),
+        };
+        tx.send(encode_frame(msg_type, &payload))?;
+        Ok(())
     }
 
     async fn start_pairing(&self, req: PairingRequest) -> Result<PairingResponse> {
@@ -225,11 +667,8 @@ impl ProtocolBridge for EsphomeBridge {
             bridge_id: self.id.clone(),
             started: true,
             message: format!(
-                "Add node {host}:6053 under bridges.esphome.nodes in config/homemanager.yaml"
+                "Configure node {host}:6053 via PUT /api/v1/bridges/esphome/config or homemanager.yaml"
             ),
         })
     }
 }
-
-#[allow(dead_code)]
-fn _unused_entity_marker(_e: Option<Entity>) {}

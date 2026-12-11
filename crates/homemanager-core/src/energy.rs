@@ -142,9 +142,9 @@ pub fn default_home_widgets() -> Vec<DashboardWidget> {
         DashboardWidget {
             id: "w_climate".to_string(),
             kind: "climate_dial".to_string(),
-            title: "Office Climate".to_string(),
+            title: "Climate".to_string(),
             span: 4,
-            config: json!({ "entityId": "climate.office_thermostat" }),
+            config: json!({}),
         },
         DashboardWidget {
             id: "w_sensors".to_string(),
