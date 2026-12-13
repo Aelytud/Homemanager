@@ -1,20 +1,25 @@
 <script lang="ts">
   import {
     AreaChart,
-    Badge,
     Button,
     EntityTile,
-    Input,
+    FilterBar,
     Inspector,
+    Table,
+    applyFilters,
+    type ActiveFilter,
+    type TableColumn,
     KeyValue,
     PageHeader,
     Segmented,
     Slider,
     Status,
+    Icon,
     ThermostatDial,
-    type IconName,
-    type RailIconName
   } from '@aelytud/kronos-ui';
+  import { page } from '$app/state';
+  import DeviceTile from '$lib/tiles/DeviceTile.svelte';
+  import { entityIcon, isOn, stateText, toggleCommand } from '$lib/entity.js';
   import { api } from '$lib/api/client.js';
   import { session } from '$lib/state/session.svelte.js';
   import {
@@ -25,8 +30,9 @@
   } from '$lib/state/home.svelte.js';
   import type { DeviceItem, EntityItem } from '$lib/types/homemanager.js';
 
-  let areaFilter = $state('all');
   let query = $state('');
+  let view = $state<'tiles' | 'table'>('tiles');
+  let selection = $state<(string | number)[]>([]);
   let selectedEntityId = $state<string | null>(null);
   let historyPoints = $state<number[]>([]);
   let historyLabels = $state<string[]>([]);
@@ -39,23 +45,45 @@
   const deviceById = $derived(new Map(devices.map((d) => [d.id, d])));
   const areaById = $derived(new Map(areas.map((a) => [a.id, a])));
 
-  const areaTabs = $derived([
-    { value: 'all', label: 'All rooms' },
-    ...areas.map((a) => ({ value: a.id, label: a.name }))
+  // Links from the Home chips and room cards: /devices?area=office, ?domain=light
+  let filters = $state<ActiveFilter[]>(
+    [
+      page.url.searchParams.get('area') ? { field: 'area', op: 'is' as const, value: page.url.searchParams.get('area') ?? '' } : null,
+      page.url.searchParams.get('domain') ? { field: 'domain', op: 'is' as const, value: page.url.searchParams.get('domain') ?? '' } : null
+    ].filter((f) => f !== null)
+  );
+
+  const DOMAINS = ['light', 'switch', 'climate', 'sensor', 'binary_sensor', 'lock', 'cover', 'fan', 'power'];
+  const filterFields = $derived([
+    { key: 'area', label: 'Room', options: areas.map((a) => ({ value: a.id, label: a.name })) },
+    { key: 'domain', label: 'Type', options: DOMAINS.map((d) => ({ value: d, label: d.replace('_', ' ') })) },
+    { key: 'protocol', label: 'Protocol', options: ['zigbee', 'matter', 'esphome', 'mqtt', 'zwave'].map((p) => ({ value: p, label: p })) },
+    { key: 'status', label: 'Device status', options: ['online', 'degraded', 'offline'].map((p) => ({ value: p, label: p })) }
   ]);
 
-  const filteredEntities = $derived.by(() => {
-    const q = query.trim().toLowerCase();
-    return entities.filter((e) => {
-      if (areaFilter !== 'all' && e.areaId !== areaFilter) return false;
-      if (!q) return true;
-      return (
-        e.name.toLowerCase().includes(q) ||
-        e.id.toLowerCase().includes(q) ||
-        e.protocol.toLowerCase().includes(q)
-      );
-    });
-  });
+  function field(e: EntityItem, f: string): unknown {
+    if (f === 'area') return e.areaId;
+    if (f === 'status') return deviceById.get(e.deviceId)?.status;
+    if (f === 'room') return areaById.get(e.areaId ?? '')?.name;
+    return (e as unknown as Record<string, unknown>)[f];
+  }
+
+  const filteredEntities = $derived(applyFilters(entities, filters, field, query, ['name', 'id', 'protocol', 'room']));
+
+  const columns: TableColumn<EntityItem>[] = [
+    { key: 'name', label: 'Name', sortable: true, render: nameCell },
+    { key: 'room', label: 'Room', sortable: true, text: (e) => areaById.get(e.areaId ?? '')?.name ?? '—', sortValue: (e) => areaById.get(e.areaId ?? '')?.name ?? '' },
+    { key: 'state', label: 'State', text: (e) => stateText(e), live: true },
+    { key: 'protocol', label: 'Protocol', mono: true, optional: true },
+    { key: 'battery', label: 'Battery', num: true, optional: true, sortable: true, text: (e) => (deviceById.get(e.deviceId)?.batteryPct != null ? `${deviceById.get(e.deviceId)?.batteryPct} %` : '—'), sortValue: (e) => deviceById.get(e.deviceId)?.batteryPct ?? 999 },
+    { key: 'status', label: 'Device', render: statusCell }
+  ];
+
+  async function bulk(on: boolean): Promise<void> {
+    const targets = entities.filter((e) => selection.includes(e.id) && ['light', 'switch', 'fan'].includes(e.domain));
+    await Promise.allSettled(targets.map((e) => sendCommand(e.id, on ? 'turn_on' : 'turn_off')));
+    selection = [];
+  }
 
   const groupedByRoom = $derived.by(() => {
     const groups = new Map<string, { label: string; entities: EntityItem[] }>();
@@ -99,50 +127,30 @@
       });
   });
 
-  function entityIcon(e: EntityItem): IconName | RailIconName {
-    switch (e.domain) {
-      case 'light':
-        return 'lightbulb';
-      case 'switch':
-        return 'plug';
-      case 'fan':
-        return 'fan';
-      case 'cover':
-        return 'blinds';
-      case 'lock':
-        return e.state === 'locked' ? 'lock' : 'unlock';
-      case 'climate':
-        return 'thermometer';
-      case 'power':
-        return 'zap';
-      default:
-        return 'gauge';
-    }
-  }
-
   function tileKind(e: EntityItem): 'toggle' | 'dimmer' | 'sensor' {
     if (e.capabilities.includes('brightness')) return 'dimmer';
     if (['light', 'switch', 'fan', 'lock', 'cover'].includes(e.domain)) return 'toggle';
     return 'sensor';
   }
 
-  function isOn(e: EntityItem): boolean {
-    if (e.domain === 'lock') return e.state === 'locked';
-    if (e.domain === 'cover') return e.state === 'open';
-    return e.state === 'on';
-  }
-
   async function toggleEntity(e: EntityItem, next: boolean): Promise<void> {
     if (!canControl) return;
-    if (e.domain === 'lock') {
-      await sendCommand(e.id, next ? 'lock' : 'unlock');
-    } else if (e.domain === 'cover') {
-      await sendCommand(e.id, 'set_position', { position: next ? 100 : 0 });
-    } else {
-      await sendCommand(e.id, next ? 'turn_on' : 'turn_off');
-    }
+    const c = toggleCommand(e, next);
+    await sendCommand(e.id, c.action, c.params);
   }
 </script>
+
+{#snippet nameCell(e: EntityItem)}
+  <button type="button" class="dv-name" onclick={() => (selectedEntityId = e.id)}>
+    <span class="dv-icon" class:is-on={isOn(e)}><Icon name={entityIcon(e)} size={16} /></span>
+    <span>{e.name}<span class="u-muted u-mono dv-id">{e.id}</span></span>
+  </button>
+{/snippet}
+
+{#snippet statusCell(e: EntityItem)}
+  {@const d = deviceById.get(e.deviceId)}
+  <Status tone={d?.status === 'online' ? 'success' : d?.status === 'offline' ? 'danger' : 'warning'}>{d?.status ?? '—'}</Status>
+{/snippet}
 
 <div style="display: flex; flex: 1; min-width: 0; min-height: 0">
   <div class="u-main-col">
@@ -158,43 +166,41 @@
     />
 
     <div class="u-main-body" style="padding: 0 var(--space-6) var(--space-8); display: flex; flex-direction: column; gap: var(--space-5)">
-      <div style="display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; justify-content: space-between">
-        <Segmented
-          value={areaFilter}
-          items={areaTabs}
-          onchange={(v) => (areaFilter = v)}
-        />
-        <div style="width: 260px">
-          <Input bind:value={query} placeholder="Filter entities or protocol…" icon="search" />
-        </div>
-      </div>
+      <FilterBar
+        fields={filterFields}
+        bind:filters
+        bind:search={query}
+        searchPlaceholder="Search name, id or protocol"
+        summary={`${filteredEntities.length} of ${entities.length}`}
+      >
+        {#snippet actions()}
+          <Segmented value={view} items={[{ value: 'tiles', label: 'Tiles' }, { value: 'table', label: 'Table' }]} onchange={(v) => (view = v as 'tiles' | 'table')} />
+        {/snippet}
+      </FilterBar>
 
+      {#if view === 'table'}
+        <Table {columns} rows={filteredEntities} selectable bind:selection onrowclick={(e) => (selectedEntityId = e.id)} selected={selectedEntityId}>
+          {#snippet bulkActions()}
+            <Button size="sm" disabled={!canControl} onclick={() => void bulk(true)}>Turn on</Button>
+            <Button size="sm" disabled={!canControl} onclick={() => void bulk(false)}>Turn off</Button>
+          {/snippet}
+          {#snippet empty()}No device matches these filters.{/snippet}
+        </Table>
+      {:else}
       {#each groupedByRoom as [roomId, group] (roomId)}
-        <section style="display: flex; flex-direction: column; gap: var(--space-3)">
-          <div style="display: flex; align-items: center; justify-content: space-between">
-            <h2 style="margin: 0; font-size: 14px; font-weight: 600">{group.label}</h2>
-            <Badge tone="neutral">{group.entities.length}</Badge>
-          </div>
-          <div class="h-room-grid">
+        <section class="dv-room">
+          <h2 class="dv-room-h">{group.label} <span>{group.entities.length}</span></h2>
+          <div class="dv-grid">
             {#each group.entities as entity (entity.id)}
-              <EntityTile
-                name={entity.name}
-                icon={entityIcon(entity)}
-                kind={tileKind(entity)}
-                on={isOn(entity)}
-                level={entity.numericValue ?? 0}
-                state={`${entity.state}${entity.unit ? ` ${entity.unit}` : ''}`}
-                area={entity.protocol}
-                unavailable={tileKind(entity) !== 'sensor' && !canControl}
-                ontoggle={(next) => void toggleEntity(entity, next)}
-                onlevel={(lvl) =>
-                  void (canControl && sendCommand(entity.id, 'set_brightness', { brightness: lvl }))}
-                onopen={() => (selectedEntityId = entity.id)}
-              />
+              <div class="dv-cell" class:is-wide={(entity.domain === 'light' && entity.capabilities.includes('brightness')) || entity.domain === 'climate'}>
+                <DeviceTile {entity} fill />
+                <button type="button" class="dv-more" aria-label="Details for {entity.name}" onclick={() => (selectedEntityId = entity.id)}><Icon name="more" size={16} /></button>
+              </div>
             {/each}
           </div>
         </section>
       {/each}
+      {/if}
     </div>
   </div>
 
@@ -291,3 +297,24 @@
     </Inspector>
   {/if}
 </div>
+
+<style>
+  .dv-room { display: flex; flex-direction: column; gap: var(--space-3); margin-top: var(--space-4); }
+  .dv-room + .dv-room { margin-top: var(--space-6); }
+  .dv-room-h { display: flex; align-items: baseline; gap: var(--space-2); margin: 0; font-size: 18px; font-weight: 650; }
+  .dv-grid { display: grid; grid-auto-flow: dense; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); grid-auto-rows: minmax(132px, auto); gap: 10px; }
+  .dv-cell { position: relative; }
+  .dv-cell.is-wide { grid-column: span 2; }
+  .dv-more { position: absolute; top: 10px; right: 10px; display: grid; place-items: center; width: 30px; height: 30px; border: 0; border-radius: 50%; background: none; color: var(--ink-subtle); cursor: pointer; opacity: 0; transition: opacity 120ms ease; }
+  .dv-cell.is-wide .dv-more { top: auto; bottom: 10px; }
+  .dv-cell:hover .dv-more, .dv-more:focus-visible { opacity: 1; }
+  .dv-more:hover { background: var(--bg-200); color: var(--ink); }
+  .dv-more:focus-visible { outline: 2px solid var(--focus); }
+  @media (hover: none) { .dv-more { opacity: 1; } }
+  .dv-room-h span { font-size: 12px; font-weight: 400; color: var(--ink-subtle); font-variant-numeric: tabular-nums; }
+  .dv-name { display: inline-flex; align-items: center; gap: var(--space-3); padding: 0; border: 0; background: none; color: var(--ink); font: inherit; font-weight: 500; text-align: left; cursor: pointer; }
+  .dv-name:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .dv-id { margin-left: var(--space-2); font-size: 12px; font-weight: 400; }
+  .dv-icon { display: grid; place-items: center; width: 28px; height: 28px; flex: none; border-radius: 50%; background: var(--bg-200); color: var(--ink-muted); }
+  .dv-icon.is-on { color: var(--warning); }
+</style>

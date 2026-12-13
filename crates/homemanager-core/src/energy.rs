@@ -99,66 +99,85 @@ fn default_span() -> u8 {
     6
 }
 
-/// Persisted widget layout for a dashboard (`home`).
+/// One dashboard tab of a user: its cards plus the name and place of the tab. Every user has
+/// `home`; further tabs are created by the user.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DashboardLayout {
     pub dashboard_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub icon: Option<String>,
+    /// Order of the tab, lowest first.
+    #[serde(default)]
+    pub position: i32,
     pub widgets: Vec<DashboardWidget>,
     pub updated_at: DateTime<Utc>,
 }
 
+/// Id of the dashboard every user has and cannot delete.
+pub const HOME_DASHBOARD_ID: &str = "home";
+
+/// The default `home` dashboard, shown until the user saves their own.
+pub fn default_home_dashboard() -> DashboardLayout {
+    DashboardLayout {
+        dashboard_id: HOME_DASHBOARD_ID.to_string(),
+        title: "Home".to_string(),
+        icon: None,
+        position: 0,
+        widgets: default_home_widgets(),
+        updated_at: Utc::now(),
+    }
+}
+
 /// Default widget grid configuration shown before a user customizes their Home page.
 pub fn default_home_widgets() -> Vec<DashboardWidget> {
-    vec![
-        DashboardWidget {
-            id: "w_energy_flow".to_string(),
-            kind: "energy_flow".to_string(),
-            title: "Solar & Energy Flow".to_string(),
-            span: 6,
-            config: json!({ "compact": true }),
-        },
-        DashboardWidget {
-            id: "w_summary_kpis".to_string(),
-            kind: "summary_metrics".to_string(),
-            title: "Home Summary".to_string(),
-            span: 6,
-            config: json!({}),
-        },
-        DashboardWidget {
-            id: "w_quick_scenes".to_string(),
-            kind: "quick_scenes".to_string(),
-            title: "Quick Scenes".to_string(),
-            span: 4,
-            config: json!({}),
-        },
-        DashboardWidget {
-            id: "w_favorite_controls".to_string(),
-            kind: "favorite_controls".to_string(),
-            title: "Lights & Switches".to_string(),
-            span: 8,
-            config: json!({}),
-        },
-        DashboardWidget {
-            id: "w_climate".to_string(),
-            kind: "climate_dial".to_string(),
-            title: "Office Climate".to_string(),
-            span: 4,
-            config: json!({ "entityId": "climate.office_thermostat" }),
-        },
-        DashboardWidget {
-            id: "w_sensors".to_string(),
-            kind: "active_sensors".to_string(),
-            title: "Environment Sensors".to_string(),
-            span: 4,
-            config: json!({}),
-        },
-        DashboardWidget {
-            id: "w_recent_activity".to_string(),
-            kind: "recent_activity".to_string(),
-            title: "Recent Activity".to_string(),
-            span: 4,
-            config: json!({}),
-        },
-    ]
+    // (id, kind, title, width, height, extra config). Width and height are grid units of the
+    // 12-column Home grid; the web app stores them in `config.w` / `config.h`.
+    let cards: [(&str, &str, &str, u8, u8, Value); 6] = [
+        (
+            "w_energy_flow",
+            "energy_flow",
+            "Energy now",
+            5,
+            5,
+            json!({}),
+        ),
+        (
+            "w_controls",
+            "controls",
+            "Lights & switches",
+            4,
+            5,
+            json!({}),
+        ),
+        (
+            "w_climate",
+            "climate",
+            "Climate",
+            3,
+            5,
+            json!({ "entityId": "climate.office_thermostat" }),
+        ),
+        ("w_scenes", "scenes", "Scenes", 6, 2, json!({})),
+        ("w_sensors", "sensors", "Sensors", 6, 4, json!({})),
+        ("w_activity", "activity", "Recent activity", 6, 4, json!({})),
+    ];
+    cards
+        .into_iter()
+        .map(|(id, kind, title, w, h, mut config)| {
+            if let Some(map) = config.as_object_mut() {
+                map.insert("w".into(), json!(w));
+                map.insert("h".into(), json!(h));
+            }
+            DashboardWidget {
+                id: id.to_string(),
+                kind: kind.to_string(),
+                title: title.to_string(),
+                span: w,
+                config,
+            }
+        })
+        .collect()
 }

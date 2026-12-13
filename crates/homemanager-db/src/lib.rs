@@ -59,6 +59,10 @@ pub trait StateStore: Send + Sync {
         subject: &str,
         layout: &DashboardLayout,
     ) -> Result<DashboardLayout>;
+    /// Every saved dashboard of `subject`, in tab order.
+    async fn list_dashboard_layouts(&self, subject: &str) -> Result<Vec<DashboardLayout>>;
+    /// Removes one dashboard; false when it did not exist.
+    async fn delete_dashboard_layout(&self, subject: &str, dashboard_id: &str) -> Result<bool>;
 }
 
 #[cfg(test)]

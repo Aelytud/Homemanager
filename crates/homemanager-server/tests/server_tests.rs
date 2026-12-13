@@ -395,7 +395,7 @@ async fn structured_automations_and_dashboards_persist() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(dash["widgets"].as_array().unwrap().len(), 7);
+    assert_eq!(dash["widgets"].as_array().unwrap().len(), 6);
 
     let (status, saved) = call(
         &app,
@@ -413,6 +413,83 @@ async fn structured_automations_and_dashboards_persist() {
     .await;
     assert_eq!(status, StatusCode::OK, "{saved}");
     assert_eq!(saved["widgets"].as_array().unwrap().len(), 1);
+
+    // Dashboard tabs: create one, see it listed after Home, rename it, delete it.
+    let (status, tab) = call(
+        &app,
+        request(
+            Method::POST,
+            "/api/v1/dashboards",
+            &As::User("alex"),
+            Some(json!({ "title": "Upstairs" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{tab}");
+    let tab_id = tab["dashboardId"].as_str().unwrap().to_string();
+    assert_eq!(tab["widgets"].as_array().unwrap().len(), 0);
+
+    let (status, list) = call(
+        &app,
+        request(Method::GET, "/api/v1/dashboards", &As::User("alex"), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let ids: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["dashboardId"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["home", tab_id.as_str()]);
+    assert_eq!(list[0]["title"], "Home");
+
+    let (status, renamed) = call(
+        &app,
+        request(
+            Method::PUT,
+            &format!("/api/v1/dashboards/{tab_id}"),
+            &As::User("alex"),
+            Some(json!({ "title": "Upper floor", "widgets": [] })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{renamed}");
+    assert_eq!(renamed["title"], "Upper floor");
+
+    let (status, _) = call(
+        &app,
+        request(
+            Method::DELETE,
+            "/api/v1/dashboards/home",
+            &As::User("alex"),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = call(
+        &app,
+        request(
+            Method::DELETE,
+            &format!("/api/v1/dashboards/{tab_id}"),
+            &As::User("alex"),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = call(
+        &app,
+        request(
+            Method::GET,
+            &format!("/api/v1/dashboards/{tab_id}"),
+            &As::User("alex"),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 
     let (status, created) = call(
         &app,

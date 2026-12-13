@@ -20,10 +20,18 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/overview", get(system::overview))
         .route("/api/v1/energy", get(energy::get_energy))
         .route(
-            "/api/v1/dashboards/home",
-            get(dashboards::get_home_dashboard)
-                .put(dashboards::save_home_dashboard)
-                .delete(dashboards::reset_home_dashboard),
+            "/api/v1/dashboards",
+            get(dashboards::list_dashboards).post(dashboards::create_dashboard),
+        )
+        .route(
+            "/api/v1/dashboards/{id}",
+            get(dashboards::get_dashboard)
+                .put(dashboards::save_dashboard)
+                .delete(dashboards::delete_dashboard),
+        )
+        .route(
+            "/api/v1/dashboards/{id}/reset",
+            post(dashboards::reset_dashboard),
         )
         .route("/api/v1/logs", get(system::logs))
         .route(

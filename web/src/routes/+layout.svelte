@@ -1,9 +1,11 @@
 <script lang="ts">
+  import { installKeyNav } from '@aelytud/kronos-ui';
   import '../app.css';
   import type { Snippet } from 'svelte';
   import { page } from '$app/state';
   import {
     Callout,
+    DataSourceBanner,
     EmptyState,
     KronosShell,
     Status,
@@ -32,6 +34,8 @@
   });
 
   const isLogin = $derived(page.url.pathname === '/login');
+  // Display mode is a full-screen panel without the shell.
+  const isDisplay = $derived(page.url.pathname.startsWith('/display'));
   const overview = $derived(getOverview());
   const wsUp = $derived(isWsConnected());
   const hasAnyPermission = $derived(
@@ -146,9 +150,15 @@
       )
     }
   ]);
+
+  // Arrows or WASD move, E or Enter presses, Q closes or goes back.
+  $effect(() => installKeyNav({ onQuit: () => { const p = location.pathname; if (p.startsWith('/display')) void goto('/'); else if (p !== '/') history.back(); } }));
 </script>
 
-{#if isLogin}
+<!-- TEMPORARY: mock/live data switch for local testing -->
+<DataSourceBanner />
+
+{#if isLogin || isDisplay}
   {@render children()}
 {:else}
   <KronosShell
@@ -166,6 +176,7 @@
       void session.logout();
     }}
   >
+    {#snippet logo()}<img src="/logo.svg" alt="" width="24" height="24" />{/snippet}
     {#snippet topbar()}
       <Status tone={wsUp ? 'success' : 'warning'}>
         {wsUp ? 'Live' : 'Reconnecting'}
@@ -191,4 +202,4 @@
   </KronosShell>
 {/if}
 
-<ToastViewport />
+{#if isLogin || isDisplay}<ToastViewport />{/if}

@@ -354,4 +354,34 @@ impl StateStore for MemoryStore {
         );
         Ok(layout.clone())
     }
+
+    async fn list_dashboard_layouts(&self, subject: &str) -> anyhow::Result<Vec<DashboardLayout>> {
+        let mut out: Vec<DashboardLayout> = self
+            .dashboards
+            .read()
+            .await
+            .iter()
+            .filter(|((s, _), _)| s == subject)
+            .map(|(_, l)| l.clone())
+            .collect();
+        out.sort_by(|a, b| {
+            a.position
+                .cmp(&b.position)
+                .then(a.dashboard_id.cmp(&b.dashboard_id))
+        });
+        Ok(out)
+    }
+
+    async fn delete_dashboard_layout(
+        &self,
+        subject: &str,
+        dashboard_id: &str,
+    ) -> anyhow::Result<bool> {
+        Ok(self
+            .dashboards
+            .write()
+            .await
+            .remove(&(subject.to_string(), dashboard_id.to_string()))
+            .is_some())
+    }
 }

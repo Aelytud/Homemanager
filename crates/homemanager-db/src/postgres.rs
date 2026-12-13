@@ -445,21 +445,13 @@ impl StateStore for PostgresStore {
         dashboard_id: &str,
     ) -> Result<Option<DashboardLayout>> {
         let row = sqlx::query(
-            "SELECT layout, updated_at FROM dashboard_layouts WHERE subject = $1 AND dashboard_id = $2",
+            "SELECT dashboard_id, layout, updated_at FROM dashboard_layouts WHERE subject = $1 AND dashboard_id = $2",
         )
         .bind(subject)
         .bind(dashboard_id)
         .fetch_optional(&self.pool)
         .await?;
-        let Some(r) = row else {
-            return Ok(None);
-        };
-        let widgets: Vec<DashboardWidget> = serde_json::from_value(r.get("layout"))?;
-        Ok(Some(DashboardLayout {
-            dashboard_id: dashboard_id.to_string(),
-            widgets,
-            updated_at: r.get("updated_at"),
-        }))
+        row.as_ref().map(dashboard_from_row).transpose()
     }
 
     async fn save_dashboard_layout(
@@ -467,7 +459,12 @@ impl StateStore for PostgresStore {
         subject: &str,
         layout: &DashboardLayout,
     ) -> Result<DashboardLayout> {
-        let json_layout = serde_json::to_value(&layout.widgets)?;
+        let json_layout = serde_json::to_value(StoredDashboard {
+            title: &layout.title,
+            icon: layout.icon.as_deref(),
+            position: layout.position,
+            widgets: &layout.widgets,
+        })?;
         sqlx::query(
             "INSERT INTO dashboard_layouts (subject, dashboard_id, layout, updated_at)
              VALUES ($1, $2, $3, $4)
@@ -483,6 +480,83 @@ impl StateStore for PostgresStore {
         .await?;
         Ok(layout.clone())
     }
+
+    async fn list_dashboard_layouts(&self, subject: &str) -> Result<Vec<DashboardLayout>> {
+        let rows = sqlx::query(
+            "SELECT dashboard_id, layout, updated_at FROM dashboard_layouts WHERE subject = $1",
+        )
+        .bind(subject)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = rows
+            .iter()
+            .map(dashboard_from_row)
+            .collect::<Result<Vec<_>>>()?;
+        out.sort_by(|a, b| {
+            a.position
+                .cmp(&b.position)
+                .then(a.dashboard_id.cmp(&b.dashboard_id))
+        });
+        Ok(out)
+    }
+
+    async fn delete_dashboard_layout(&self, subject: &str, dashboard_id: &str) -> Result<bool> {
+        let done =
+            sqlx::query("DELETE FROM dashboard_layouts WHERE subject = $1 AND dashboard_id = $2")
+                .bind(subject)
+                .bind(dashboard_id)
+                .execute(&self.pool)
+                .await?;
+        Ok(done.rows_affected() > 0)
+    }
+}
+
+/// What the `layout` column holds. Rows written before dashboard tabs hold only the widget
+/// array; `dashboard_from_row` reads both.
+#[derive(serde::Serialize)]
+struct StoredDashboard<'a> {
+    title: &'a str,
+    icon: Option<&'a str>,
+    position: i32,
+    widgets: &'a [DashboardWidget],
+}
+
+#[derive(serde::Deserialize)]
+struct StoredDashboardOwned {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    icon: Option<String>,
+    #[serde(default)]
+    position: i32,
+    widgets: Vec<DashboardWidget>,
+}
+
+fn dashboard_from_row(r: &sqlx::postgres::PgRow) -> Result<DashboardLayout> {
+    let id: String = r.get("dashboard_id");
+    let raw: serde_json::Value = r.get("layout");
+    let stored = if raw.is_array() {
+        StoredDashboardOwned {
+            title: String::new(),
+            icon: None,
+            position: 0,
+            widgets: serde_json::from_value(raw)?,
+        }
+    } else {
+        serde_json::from_value(raw)?
+    };
+    Ok(DashboardLayout {
+        title: if stored.title.is_empty() && id == "home" {
+            "Home".to_string()
+        } else {
+            stored.title
+        },
+        dashboard_id: id,
+        icon: stored.icon,
+        position: stored.position,
+        widgets: stored.widgets,
+        updated_at: r.get("updated_at"),
+    })
 }
 
 fn token_from_row(r: &sqlx::postgres::PgRow) -> ApiTokenRecord {

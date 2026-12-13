@@ -251,8 +251,12 @@ export interface DashboardWidgetDto {
   config: Record<string, unknown>;
 }
 
+/** One dashboard tab: `home` always exists, more are the user's own. */
 export interface DashboardLayoutResponse {
   dashboardId: string;
+  title: string;
+  icon?: string | null;
+  position: number;
   widgets: DashboardWidgetDto[];
   updatedAt: string;
 }

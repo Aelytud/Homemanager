@@ -13,14 +13,23 @@ export const homeApi = {
   getEnergy(range: 'day' | 'week' | 'month' = 'day'): Promise<EnergyDashboard> {
     return api.get<EnergyDashboard>(`/api/v1/energy?range=${range}`);
   },
-  getHomeDashboard(): Promise<DashboardLayoutResponse> {
-    return api.get<DashboardLayoutResponse>('/api/v1/dashboards/home');
+  listDashboards(): Promise<DashboardLayoutResponse[]> {
+    return api.get<DashboardLayoutResponse[]>('/api/v1/dashboards');
   },
-  saveHomeDashboard(widgets: DashboardWidgetDto[]): Promise<DashboardLayoutResponse> {
-    return api.put<DashboardLayoutResponse>('/api/v1/dashboards/home', { widgets });
+  createDashboard(title: string, icon?: string | null): Promise<DashboardLayoutResponse> {
+    return api.post<DashboardLayoutResponse>('/api/v1/dashboards', { title, icon: icon ?? null });
   },
-  resetHomeDashboard(): Promise<DashboardLayoutResponse> {
-    return api.delete<DashboardLayoutResponse>('/api/v1/dashboards/home');
+  saveDashboard(
+    id: string,
+    body: { widgets: DashboardWidgetDto[]; title?: string; icon?: string | null; position?: number }
+  ): Promise<DashboardLayoutResponse> {
+    return api.put<DashboardLayoutResponse>(`/api/v1/dashboards/${encodeURIComponent(id)}`, body);
+  },
+  resetDashboard(id: string): Promise<DashboardLayoutResponse> {
+    return api.post<DashboardLayoutResponse>(`/api/v1/dashboards/${encodeURIComponent(id)}/reset`, {});
+  },
+  deleteDashboard(id: string): Promise<void> {
+    return api.delete<void>(`/api/v1/dashboards/${encodeURIComponent(id)}`);
   },
   createArea(area: Omit<AreaItem, 'id'> & { id?: string }): Promise<{ area: AreaItem }> {
     return api.post('/api/v1/areas', { id: area.id ?? '', ...area });

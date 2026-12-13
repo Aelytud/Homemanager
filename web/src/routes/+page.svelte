@@ -1,354 +1,458 @@
 <script lang="ts">
   import {
-    Badge,
     Button,
-    EnergyFlowDiagram,
-    EntityTile,
-    KpiStrip,
+    Combobox,
+    ConfirmDialog,
+    DashboardGrid,
+    Dialog,
+    Icon,
+    Input,
     PageHeader,
-    ThermostatDial,
-    Timeline,
-    WidgetGrid,
+    Select,
+    errorMessage,
     pushToast,
     type IconName,
-    type KpiItem,
-    type RailIconName,
-    type WidgetCatalogEntry,
-    type WidgetInstance,
-    type WidgetSpan
+    type RailIconName
   } from '@aelytud/kronos-ui';
+  import CardPreview from '$lib/components/CardPreview.svelte';
+  import HomeCard, { type HomeCardItem } from '$lib/components/HomeCard.svelte';
+  import { fromDto, toDto } from '$lib/dashboard.js';
+  import { stateText } from '$lib/entity.js';
   import { session } from '$lib/state/session.svelte.js';
+  import { goto } from '$app/navigation';
+  import { page } from '$app/state';
   import {
-    activateScene,
-    getAutomations,
+    createDashboard,
+    deleteDashboard,
+    getAreas,
     getDashboard,
+    getDashboards,
     getEnergy,
     getEntities,
-    getOverview,
-    getScenes,
-    resetHomeDashboard,
-    saveHomeDashboard,
-    sendCommand
+    lastTab,
+    rememberTab,
+    resetDashboard,
+    saveDashboard
   } from '$lib/state/home.svelte.js';
-  import { toTimelineItems, type DashboardWidgetDto, type EntityItem } from '$lib/types/homemanager.js';
+  import type { DashboardWidgetDto } from '$lib/types/homemanager.js';
 
-  const WIDGET_CATALOG: WidgetCatalogEntry[] = [
-    {
-      type: 'energy_flow',
-      label: 'Solar & Energy Flow',
-      description: 'Live solar generation, battery charge/discharge, grid tie, and home load.',
-      defaultSpan: 1,
-      icon: 'sun'
-    },
-    {
-      type: 'summary_metrics',
-      label: 'Home Summary',
-      description: 'Live household watts, solar output, active lights, and online devices.',
-      defaultSpan: 1,
-      icon: 'activity'
-    },
-    {
-      type: 'quick_scenes',
-      label: 'Quick Scenes',
-      description: 'One-click scene triggers for Evening warm, Focus office, Night standby.',
-      defaultSpan: 1,
-      icon: 'zap'
-    },
-    {
-      type: 'favorite_controls',
-      label: 'Lights & Switches',
-      description: 'Interactive room toggles and dimmers with live WebSocket state.',
-      defaultSpan: 2,
-      icon: 'lightbulb'
-    },
-    {
-      type: 'climate_dial',
-      label: 'Office Climate',
-      description: 'Interactive thermostat target dial with live room temperature.',
-      defaultSpan: 1,
-      icon: 'thermometer'
-    },
-    {
-      type: 'active_sensors',
-      label: 'Environment Sensors',
-      description: 'Temperature, CO2, illuminance, battery state of charge, and rack power.',
-      defaultSpan: 1,
-      icon: 'gauge'
-    },
-    {
-      type: 'recent_activity',
-      label: 'Recent Activity',
-      description: 'Timeline of device switches, scene runs, and automation executions.',
-      defaultSpan: 1,
-      icon: 'clock'
-    }
+  /*
+   * Home: dashboards in tabs, each one arranged by the user, like Home Assistant. The display
+   * mode shows the tab that is open here. Cards for rooms, single
+   * devices, climate, the energy flow, scenes, sensor history and automations. "Edit
+   * dashboard" turns on moving, resizing, adding and removing; "Done" saves the layout.
+   */
+
+  interface CatalogEntry {
+    kind: string;
+    label: string;
+    description: string;
+    icon: IconName | RailIconName;
+    w: number;
+    h: number;
+    needs?: 'area' | 'entity' | 'climate' | 'sensor';
+  }
+
+  const CATALOG: CatalogEntry[] = [
+    { kind: 'rooms', label: 'All rooms', description: 'Every room as a big tile; tap one to open it', icon: 'home', w: 12, h: 5 },
+    { kind: 'clock', label: 'Clock', description: 'Time, date and the temperature outside', icon: 'clock', w: 4, h: 3 },
+    { kind: 'alerts', label: 'Needs attention', description: 'Open doors, unlocked locks, bad air, low batteries', icon: 'alert-triangle', w: 6, h: 3 },
+    { kind: 'area', label: 'Room', description: 'Temperature, humidity and every switch in one room', icon: 'sofa', w: 4, h: 4, needs: 'area' },
+    { kind: 'entity', label: 'Device', description: 'One light, switch, lock or sensor as a large tile', icon: 'lightbulb', w: 3, h: 2, needs: 'entity' },
+    { kind: 'climate', label: 'Thermostat', description: 'Set the target temperature on a dial', icon: 'flame', w: 3, h: 5, needs: 'climate' },
+    { kind: 'sensor_graph', label: 'Sensor history', description: 'The last 24 hours of a sensor as a chart', icon: 'chart-line', w: 4, h: 3, needs: 'sensor' },
+    { kind: 'energy_flow', label: 'Energy flow', description: 'Solar, grid, battery and house power right now', icon: 'sun', w: 5, h: 5 },
+    { kind: 'scenes', label: 'Scenes', description: 'One button per scene', icon: 'zap', w: 4, h: 2 },
+    { kind: 'automations', label: 'Automations', description: 'Switch automations on and off, run them now', icon: 'sliders', w: 4, h: 4 },
+    { kind: 'activity', label: 'Recent activity', description: 'The last automation runs', icon: 'clock', w: 4, h: 4 }
   ];
 
-  function toUiSpan(span: number): WidgetSpan {
-    if (span >= 12) return 'full';
-    if (span >= 7) return 2;
-    return 1;
+  // --- Tabs ---------------------------------------------------------------------------------
+  const tabs = $derived(getDashboards() ?? []);
+  let tab = $state(page.url.searchParams.get('tab') ?? lastTab());
+  $effect(() => {
+    if (tabs.length && !tabs.some((t) => t.dashboardId === tab)) tab = 'home';
+  });
+  function openTab(id: string): void {
+    if (editing) return;
+    tab = id;
+    rememberTab(id);
+    void goto(id === 'home' ? '/' : `/?tab=${encodeURIComponent(id)}`, { replaceState: true, noScroll: true, keepFocus: true });
+  }
+  $effect(() => rememberTab(tab));
+
+  let newTabOpen = $state(false);
+  let newTabName = $state('');
+  let renameOpen = $state(false);
+  let renameValue = $state('');
+  let deleteOpen = $state(false);
+
+  async function addTab(): Promise<void> {
+    const name = newTabName.trim();
+    if (!name) return;
+    try {
+      const d = await createDashboard(name);
+      newTabOpen = false;
+      newTabName = '';
+      openTab(d.dashboardId);
+      queueMicrotask(() => {
+        startEdit();
+        addOpen = true;
+      });
+    } catch (err) {
+      pushToast({ title: errorMessage(err), tone: 'danger' });
+    }
+  }
+  async function renameTab(): Promise<void> {
+    const name = renameValue.trim();
+    if (!name) return;
+    try {
+      await saveDashboard(tab, cards.map(toDto), { title: name });
+      renameOpen = false;
+    } catch (err) {
+      pushToast({ title: errorMessage(err), tone: 'danger' });
+    }
+  }
+  async function removeTab(): Promise<void> {
+    const id = tab;
+    try {
+      editing = false;
+      await deleteDashboard(id);
+      openTab('home');
+      pushToast({ title: 'Tab deleted' });
+    } catch (err) {
+      pushToast({ title: errorMessage(err), tone: 'danger' });
+    } finally {
+      deleteOpen = false;
+    }
   }
 
-  function toDtoSpan(span: WidgetSpan | undefined): number {
-    if (span === 'full') return 12;
-    if (span === 2) return 8;
-    return 4;
-  }
-
-  function fromDto(w: DashboardWidgetDto): WidgetInstance {
-    return {
-      id: w.id,
-      type: w.kind,
-      title: w.title,
-      span: toUiSpan(w.span),
-      config: w.config
-    };
-  }
-
-  function toDto(w: WidgetInstance): DashboardWidgetDto {
-    return {
-      id: w.id,
-      kind: w.type,
-      title: w.title ?? WIDGET_CATALOG.find((c) => c.type === w.type)?.label ?? w.type,
-      span: toDtoSpan(w.span),
-      config: w.config ?? {}
-    };
-  }
-
-  const overview = $derived(getOverview());
-  const energy = $derived(getEnergy());
+  const serverDash = $derived(getDashboard(tab));
   const entities = $derived(getEntities());
-  const scenes = $derived(getScenes());
-  const automations = $derived(getAutomations());
-  const serverDash = $derived(getDashboard());
+  const areas = $derived(getAreas());
+  const energy = $derived(getEnergy());
+  const canEdit = $derived(session.can('home.dashboard.edit'));
 
-  let widgets = $state<WidgetInstance[]>([]);
+  let cards = $state<HomeCardItem[]>([]);
   let editing = $state(false);
+  let dirty = $state(false);
   let saving = $state(false);
-  let syncedAt = $state<string | null>(null);
+  let syncedAt: string | null = null;
+  let before: HomeCardItem[] = [];
 
   $effect(() => {
-    if (serverDash && serverDash.updatedAt !== syncedAt && !editing) {
-      widgets = serverDash.widgets.map(fromDto);
-      syncedAt = serverDash.updatedAt;
+    const key = serverDash ? `${serverDash.dashboardId}@${serverDash.updatedAt}` : null;
+    if (serverDash && key !== syncedAt && !editing) {
+      cards = serverDash.widgets.map(fromDto);
+      syncedAt = key;
     }
   });
 
-  const canControl = $derived(session.can('devices.control'));
-  const canTrigger = $derived(session.can('automations.trigger'));
-  const canEditDash = $derived(session.can('home.dashboard.edit'));
-
-  const controlEntities = $derived(
-    entities.filter((e) =>
-      ['light', 'switch', 'fan', 'cover', 'lock'].includes(e.domain)
-    )
-  );
-  const sensorEntities = $derived(
-    entities.filter((e) => ['sensor', 'binary_sensor', 'power'].includes(e.domain)).slice(0, 6)
-  );
-  const climateEntity = $derived(
-    entities.find((e) => e.domain === 'climate') ?? null
-  );
-  const climateCurrentTemp = $derived(
-    entities.find((e) => e.id === 'sensor.office_temperature')?.numericValue ?? null
-  );
-
-  const summaryKpis = $derived<KpiItem[]>([
-    {
-      label: 'Home load',
-      value: Math.round(energy?.flow.homeW ?? overview?.telemetry.currentPowerW ?? 0),
-      unit: 'W'
-    },
-    {
-      label: 'Solar output',
-      value: Math.round(energy?.flow.solarW ?? 0),
-      unit: 'W'
-    },
-    {
-      label: 'Solar today',
-      value: (energy?.totals.solarKwh ?? 0).toFixed(1),
-      unit: 'kWh'
-    },
-    {
-      label: 'Online devices',
-      value: `${overview?.summary.onlineDevices ?? 0}/${overview?.summary.devices ?? 0}`
-    }
-  ]);
-
-  function entityIcon(e: EntityItem): IconName | RailIconName {
-    switch (e.domain) {
-      case 'light':
-        return 'lightbulb';
-      case 'switch':
-        return 'plug';
-      case 'fan':
-        return 'fan';
-      case 'cover':
-        return 'blinds';
-      case 'lock':
-        return e.state === 'locked' ? 'lock' : 'unlock';
-      case 'power':
-        return 'zap';
-      case 'climate':
-        return 'thermometer';
-      default:
-        return 'gauge';
-    }
+  function startEdit(): void {
+    before = structuredClone($state.snapshot(cards)) as HomeCardItem[];
+    dirty = false;
+    editing = true;
   }
 
-  function isEntityOn(e: EntityItem): boolean {
-    if (e.domain === 'lock') return e.state === 'locked';
-    if (e.domain === 'cover') return e.state === 'open';
-    return e.state === 'on';
-  }
-
-  async function toggleEntity(e: EntityItem, next: boolean): Promise<void> {
-    if (!canControl) return;
-    if (e.domain === 'lock') {
-      await sendCommand(e.id, next ? 'lock' : 'unlock');
-    } else if (e.domain === 'cover') {
-      await sendCommand(e.id, 'set_position', { position: next ? 100 : 0 });
-    } else {
-      await sendCommand(e.id, next ? 'turn_on' : 'turn_off');
+  async function finishEdit(): Promise<void> {
+    if (!dirty) {
+      editing = false;
+      return;
     }
-  }
-
-  async function handleSave(list: WidgetInstance[]): Promise<void> {
     saving = true;
     try {
-      const saved = await saveHomeDashboard(list.map(toDto));
-      syncedAt = saved.updatedAt;
+      const saved = await saveDashboard(tab, cards.map(toDto));
+      syncedAt = `${saved.dashboardId}@${saved.updatedAt}`;
       editing = false;
-      pushToast({ title: 'Home layout saved', tone: 'success' });
+      pushToast({ title: 'Dashboard saved', tone: 'success' });
+    } catch (err) {
+      pushToast({ title: `Could not save: ${errorMessage(err)}`, tone: 'danger' });
     } finally {
       saving = false;
     }
   }
 
-  async function handleReset(): Promise<void> {
-    saving = true;
+  function cancelEdit(): void {
+    cards = before;
+    editing = false;
+  }
+
+  async function reset(): Promise<void> {
     try {
-      const reset = await resetHomeDashboard();
-      widgets = reset.widgets.map(fromDto);
-      syncedAt = reset.updatedAt;
+      const r = await resetDashboard(tab);
+      cards = r.widgets.map(fromDto);
+      syncedAt = `${r.dashboardId}@${r.updatedAt}`;
       editing = false;
-      pushToast({ title: 'Restored default Home layout', tone: 'info' });
-    } finally {
-      saving = false;
+      pushToast({ title: tab === 'home' ? 'Default cards restored' : 'Tab emptied', tone: 'info' });
+    } catch (err) {
+      pushToast({ title: errorMessage(err), tone: 'danger' });
     }
   }
+
+  // ---------- Add card ----------
+  let addOpen = $state(false);
+  let pick = $state<CatalogEntry | null>(null);
+  let pickArea = $state('');
+  let pickEntity = $state<string | null>(null);
+  let pickTitle = $state('');
+
+  const entityOptions = $derived(
+    entities
+      .filter((e) =>
+        pick?.needs === 'climate' ? e.domain === 'climate' : pick?.needs === 'sensor' ? e.numericValue != null : true
+      )
+      .map((e) => ({ value: e.id, label: e.name, hint: `${areas.find((a) => a.id === e.areaId)?.name ?? ''} · ${e.id}`, group: e.domain }))
+      .sort((a, b) => a.group.localeCompare(b.group))
+  );
+
+  function choose(entry: CatalogEntry): void {
+    pick = entry;
+    pickArea = areas[0]?.id ?? '';
+    pickEntity = null;
+    pickTitle = '';
+  }
+
+  /** A config that shows something real: the first room, a light, a thermostat, a sensor. */
+  function sampleConfig(entry: CatalogEntry): Record<string, unknown> {
+    if (entry.needs === 'area') return { areaId: areas[0]?.id };
+    if (entry.needs === 'entity') return { entityId: entities.find((e) => e.domain === 'light')?.id };
+    if (entry.needs === 'climate') return { entityId: entities.find((e) => e.domain === 'climate')?.id };
+    if (entry.needs === 'sensor') return { entityId: entities.find((e) => e.domain === 'sensor' && e.unit === 'ppm')?.id ?? entities.find((e) => e.domain === 'sensor')?.id };
+    return {};
+  }
+
+  function previewCard(entry: CatalogEntry, config: Record<string, unknown>, title: string): HomeCardItem {
+    return { id: `preview-${entry.kind}`, kind: entry.kind, title, w: entry.w, h: entry.h, config };
+  }
+
+  const pickConfig = $derived.by(() => {
+    if (!pick) return {};
+    if (pick.needs === 'area') return { areaId: pickArea };
+    if (pick.needs) return { entityId: pickEntity ?? sampleConfig(pick).entityId };
+    return {};
+  });
+  const pickPreviewTitle = $derived(
+    pick
+      ? pickTitle.trim() ||
+          (pick.needs === 'area'
+            ? (areas.find((a) => a.id === pickArea)?.name ?? pick.label)
+            : pick.needs
+              ? (entities.find((e) => e.id === (pickConfig as { entityId?: string }).entityId)?.name ?? pick.label)
+              : pick.label)
+      : ''
+  );
+
+  function addCard(): void {
+    if (!pick) return;
+    const config: Record<string, unknown> = {};
+    let title = pickTitle.trim() || pick.label;
+    if (pick.needs === 'area') {
+      if (!pickArea) return;
+      config.areaId = pickArea;
+      title = pickTitle.trim() || (areas.find((a) => a.id === pickArea)?.name ?? title);
+    } else if (pick.needs) {
+      if (!pickEntity) return;
+      config.entityId = pickEntity;
+      title = pickTitle.trim() || (entities.find((e) => e.id === pickEntity)?.name ?? title);
+    }
+    const id = `w-${pick.kind}-${Date.now().toString(36)}`;
+    cards = [...cards, fromDto({ id, kind: pick.kind, title, span: pick.w, config: { ...config, w: pick.w, h: pick.h } })];
+    dirty = true;
+    addOpen = false;
+    pick = null;
+    if (!editing) startEdit();
+    pushToast({ title: `${title} added at the end` });
+  }
+
+  // ---------- Header ----------
+  const hour = new Date().getHours();
+  const greeting = hour < 5 ? 'Good night' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+  const name = $derived(session.user?.displayName ?? session.user?.username ?? '');
+
+  const lightsOn = $derived(entities.filter((e) => e.domain === 'light' && e.state === 'on'));
+  const openings = $derived(entities.filter((e) => e.domain === 'binary_sensor' && String(e.attributes.device_class ?? '').includes('door') && e.state === 'on'));
+  const unlocked = $derived(entities.filter((e) => e.domain === 'lock' && e.state !== 'locked'));
+  const insideTemp = $derived(entities.find((e) => e.id === 'sensor.living_temp') ?? entities.find((e) => e.unit === '°C' && e.domain === 'sensor'));
+
+  const chips = $derived(
+    [
+      { icon: 'lightbulb' as const, text: lightsOn.length ? `${lightsOn.length} ${lightsOn.length === 1 ? 'light' : 'lights'} on` : 'All lights off', href: '/devices?domain=light', warn: false },
+      openings.length ? { icon: 'door' as const, text: `${openings.map((e) => e.name).join(', ')} open`, href: '/devices?domain=binary_sensor', warn: true } : null,
+      unlocked.length ? { icon: 'unlock' as const, text: `${unlocked.length} unlocked`, href: '/devices?domain=lock', warn: true } : null,
+      insideTemp ? { icon: 'thermometer' as const, text: `${stateText(insideTemp)} inside`, href: '/devices?domain=sensor', warn: false } : null,
+      energy ? { icon: 'zap' as const, text: `${(energy.flow.homeW / 1000).toFixed(2)} kW now`, href: '/energy', warn: false } : null,
+      energy && energy.flow.solarW > 5 ? { icon: 'sun' as const, text: `${(energy.flow.solarW / 1000).toFixed(2)} kW solar`, href: '/energy', warn: false } : null
+    ].filter((c) => c !== null)
+  );
 </script>
 
 <div class="u-main-col">
-  <PageHeader
-    breadcrumbs={[{ label: 'Overview' }]}
-    title="Home"
-    description="Customize your personal dashboard widgets and control active rooms at a glance."
-    meta={[
-      { value: `${overview?.summary.onlineDevices ?? 0}/${overview?.summary.devices ?? 0}`, label: 'devices' },
-      { value: automations.length, label: 'automations' },
-      { value: Math.round(energy?.flow.solarW ?? 0), label: 'solar W' }
-    ]}
-  >
+  <PageHeader title={`${greeting}${name ? `, ${name}` : ''}`}>
     {#snippet actions()}
-      {#if session.can('energy.read')}
-        <Button variant="ghost" size="sm" icon="sun" href="/energy">Energy details</Button>
+      {#if canEdit}
+        {#if editing}
+          {#if tab !== 'home'}
+            <Button variant="ghost" onclick={() => { renameValue = serverDash?.title ?? ''; renameOpen = true; }}>Rename tab</Button>
+            <Button variant="ghost" onclick={() => (deleteOpen = true)}>Delete tab</Button>
+          {/if}
+          <Button variant="ghost" onclick={() => void reset()}>{tab === 'home' ? 'Reset to default' : 'Empty tab'}</Button>
+          <Button variant="ghost" onclick={cancelEdit}>Cancel</Button>
+          <Button variant="secondary" icon="plus" onclick={() => (addOpen = true)}>Add card</Button>
+          <Button variant="primary" loading={saving} onclick={() => void finishEdit()}>Done</Button>
+        {:else}
+          <Button variant="ghost" icon="monitor" href={`/display?tab=${encodeURIComponent(tab)}`}>Show on display</Button>
+          <Button variant="secondary" icon="pencil" onclick={startEdit}>Edit dashboard</Button>
+        {/if}
       {/if}
     {/snippet}
   </PageHeader>
 
-  <div class="u-main-body" style="padding: 0 var(--space-6) var(--space-8)">
-    <WidgetGrid
-      bind:widgets
-      catalog={WIDGET_CATALOG}
-      editable={canEditDash}
-      bind:editing
-      {saving}
-      onsave={handleSave}
-      onreset={handleReset}
+  <div class="home-body">
+    <nav class="home-tabs" aria-label="Dashboards">
+      {#each tabs as t (t.dashboardId)}
+        <button type="button" class="home-tab" class:is-on={t.dashboardId === tab} aria-current={t.dashboardId === tab ? 'page' : undefined} disabled={editing && t.dashboardId !== tab} onclick={() => openTab(t.dashboardId)}>{t.title}</button>
+      {/each}
+      {#if canEdit && !editing}
+        <button type="button" class="home-tab is-add" onclick={() => (newTabOpen = true)}><Icon name="plus" size={14} />New tab</button>
+      {/if}
+    </nav>
+
+    <nav class="home-chips" aria-label="At a glance">
+      {#each chips as c (c.text)}
+        <a class="home-chip" class:is-warn={c.warn} href={c.href}>
+          <Icon name={c.icon} size={16} />
+          <span>{c.text}</span>
+        </a>
+      {/each}
+    </nav>
+
+    {#if editing}
+      <p class="home-hint">Drag cards to move them, drag the corner to resize. With the keyboard: Tab to a card, arrows move, Shift + arrows resize, Delete removes.</p>
+    {/if}
+
+    <DashboardGrid
+      bind:items={cards}
+      {editing}
+      columns={12}
+      rowHeight={56}
+      name={(c) => c.title}
+      onchange={() => (dirty = true)}
+      onremove={(c) => pushToast({ title: `${c.title} removed` })}
     >
-      {#snippet renderWidget(widget)}
-        {#if widget.type === 'energy_flow'}
-          <EnergyFlowDiagram
-            compact
-            solarW={energy?.flow.solarW ?? 0}
-            homeW={energy?.flow.homeW ?? 0}
-            gridImportW={energy?.flow.gridImportW ?? 0}
-            gridExportW={energy?.flow.gridExportW ?? 0}
-            batteryChargeW={energy?.flow.batteryChargeW ?? 0}
-            batteryDischargeW={energy?.flow.batteryDischargeW ?? 0}
-            batterySocPct={energy?.flow.batterySocPct ?? null}
-            hasBattery={energy?.flow.hasBattery ?? true}
-          />
-        {:else if widget.type === 'summary_metrics'}
-          <KpiStrip items={summaryKpis} />
-        {:else if widget.type === 'quick_scenes'}
-          <div class="h-scene-strip">
-            {#each scenes as scene (scene.id)}
-              <Button
-                variant="secondary"
-                size="sm"
-                icon="zap"
-                disabled={!canTrigger}
-                onclick={() => void activateScene(scene.id)}
-              >
-                {scene.name}
-              </Button>
-            {/each}
-            {#if scenes.length === 0}
-              <Badge tone="neutral">No scenes configured</Badge>
-            {/if}
-          </div>
-        {:else if widget.type === 'favorite_controls'}
-          <div class="h-room-grid">
-            {#each controlEntities as entity (entity.id)}
-              <EntityTile
-                name={entity.name}
-                icon={entityIcon(entity)}
-                kind={entity.capabilities.includes('brightness') ? 'dimmer' : 'toggle'}
-                on={isEntityOn(entity)}
-                level={entity.numericValue ?? 0}
-                state={entity.state}
-                area={entity.areaId ?? undefined}
-                unavailable={!canControl}
-                ontoggle={(next) => void toggleEntity(entity, next)}
-                onlevel={(lvl) =>
-                  void (canControl && sendCommand(entity.id, 'set_brightness', { brightness: lvl }))}
-              />
-            {/each}
-          </div>
-        {:else if widget.type === 'climate_dial'}
-          {#if climateEntity}
-            <div style="display: flex; justify-content: center; padding: var(--space-2) 0">
-              <ThermostatDial
-                target={climateEntity.numericValue ?? 21}
-                current={climateCurrentTemp}
-                mode={climateEntity.state === 'cool' ? 'cool' : 'heat'}
-                action={climateEntity.state}
-                unit="°C"
-                onchange={(t) =>
-                  void (canControl && sendCommand(climateEntity.id, 'set_temperature', { temperature: t }))}
-              />
-            </div>
-          {:else}
-            <Badge tone="neutral">No thermostat entity found</Badge>
-          {/if}
-        {:else if widget.type === 'active_sensors'}
-          <div class="h-control-stack">
-            {#each sensorEntities as sensor (sensor.id)}
-              <div style="display: flex; align-items: center; justify-content: space-between; gap: var(--space-2)">
-                <span style="font-size: 13px; color: var(--ink-muted)">{sensor.name}</span>
-                <span class="u-num" style="font-size: 13px; font-weight: 500">
-                  {sensor.state}{sensor.unit ? ` ${sensor.unit}` : ''}
-                </span>
-              </div>
-            {/each}
-          </div>
-        {:else if widget.type === 'recent_activity'}
-          <Timeline items={toTimelineItems((overview?.timeline ?? []).slice(0, 6))} dense />
-        {/if}
+      {#snippet item(card, s)}
+        <HomeCard {card} h={s.h} />
       {/snippet}
-    </WidgetGrid>
+    </DashboardGrid>
+
+    {#if cards.length === 0 && serverDash}
+      <div class="home-empty">
+        <p><strong>{serverDash.title} is empty.</strong> Put rooms, scenes, a clock or single devices on it.</p>
+        {#if canEdit}<Button variant="primary" icon="plus" onclick={() => { if (!editing) startEdit(); addOpen = true; }}>Add a card</Button>{/if}
+      </div>
+    {/if}
   </div>
 </div>
+
+<Dialog bind:open={addOpen} title={pick ? `Add ${pick.label.toLowerCase()}` : 'Add a card'} description={pick ? pick.description : 'Each card shows your own data. Pick one to set it up.'} maxWidth={pick ? '880px' : '1040px'} onclose={() => (pick = null)}>
+  {#if !pick}
+    <ul class="add-grid">
+      {#each CATALOG as entry (entry.kind)}
+        <li>
+          <button type="button" class="add-tile" onclick={() => choose(entry)}>
+            <span class="add-stage"><CardPreview card={previewCard(entry, sampleConfig(entry), entry.needs === 'area' ? (areas[0]?.name ?? entry.label) : entry.label)} maxWidth={272} maxHeight={150} /></span>
+            <span class="add-name">{entry.label}</span>
+            <span class="add-desc">{entry.description}</span>
+          </button>
+        </li>
+      {/each}
+    </ul>
+  {:else}
+    <div class="add-edit">
+      <div class="add-form">
+        {#if pick.needs === 'area'}
+          <Select label="Room" options={areas.map((a) => ({ value: a.id, label: a.name, hint: a.floor }))} bind:value={pickArea} />
+        {:else if pick.needs}
+          <Combobox label={pick.needs === 'climate' ? 'Thermostat' : pick.needs === 'sensor' ? 'Sensor' : 'Device'} options={entityOptions} bind:value={pickEntity} placeholder="Search by name, room or id" />
+          {#if !pickEntity}<p class="add-note">The preview shows an example until you pick one.</p>{/if}
+        {/if}
+        <Input label="Title" optional placeholder={pick.label} bind:value={pickTitle} />
+        <p class="add-note">It goes at the end of your dashboard, {pick.w} columns wide. You can move and resize it afterwards.</p>
+      </div>
+      <div class="add-live" aria-label="Preview">
+        <span class="add-live-label">Preview</span>
+        <CardPreview card={previewCard(pick, pickConfig, pickPreviewTitle)} maxWidth={420} maxHeight={380} />
+      </div>
+    </div>
+  {/if}
+  {#snippet footer()}
+    {#if pick}
+      <Button variant="ghost" onclick={() => (pick = null)}>Back</Button>
+      <Button variant="primary" disabled={(pick.needs === 'area' && !pickArea) || (!!pick.needs && pick.needs !== 'area' && !pickEntity)} onclick={addCard}>Add to dashboard</Button>
+    {:else}
+      <Button variant="ghost" onclick={() => (addOpen = false)}>Close</Button>
+    {/if}
+  {/snippet}
+</Dialog>
+
+<Dialog bind:open={newTabOpen} title="New tab" description="A tab is its own dashboard, for example one per floor or one for the hallway tablet." maxWidth="440px">
+  <form id="new-tab" onsubmit={(e) => { e.preventDefault(); void addTab(); }}>
+    <Input label="Name" placeholder="Upstairs" bind:value={newTabName} />
+  </form>
+  {#snippet footer()}
+    <Button variant="ghost" onclick={() => (newTabOpen = false)}>Cancel</Button>
+    <Button variant="primary" type="submit" form="new-tab" disabled={!newTabName.trim()}>Create tab</Button>
+  {/snippet}
+</Dialog>
+
+<Dialog bind:open={renameOpen} title="Rename tab" maxWidth="440px">
+  <form id="rename-tab" onsubmit={(e) => { e.preventDefault(); void renameTab(); }}>
+    <Input label="Name" bind:value={renameValue} />
+  </form>
+  {#snippet footer()}
+    <Button variant="ghost" onclick={() => (renameOpen = false)}>Cancel</Button>
+    <Button variant="primary" type="submit" form="rename-tab" disabled={!renameValue.trim()}>Rename</Button>
+  {/snippet}
+</Dialog>
+
+<ConfirmDialog
+  open={deleteOpen}
+  title={`Delete “${serverDash?.title ?? ''}”?`}
+  description="The tab and its cards go away. Devices and rooms stay as they are."
+  confirmLabel="Delete tab"
+  tone="danger"
+  onclose={() => (deleteOpen = false)}
+  onconfirm={() => void removeTab()}
+/>
+
+<style>
+  .home-body { display: flex; flex-direction: column; gap: var(--space-4); padding: 0 var(--space-6) var(--space-8); }
+  .home-chips { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .home-chip { display: inline-flex; align-items: center; gap: var(--space-2); height: 32px; padding: 0 var(--space-3); border-radius: 999px; background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--ink); font-size: 13px; font-weight: 500; text-decoration: none; }
+  .home-chip:hover { background: var(--bg-200); }
+  .home-chip :global(.u-icon) { color: var(--ink-muted); }
+  .home-chip.is-warn :global(.u-icon) { color: var(--warning); }
+  .home-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+  .home-tab { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 16px; border: 0; border-radius: 18px; background: none; color: var(--ink-muted); font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; transition: background-color 120ms ease, color 120ms ease; }
+  .home-tab:hover:not(:disabled) { background: var(--bg-100); color: var(--ink); }
+  .home-tab.is-on { background: var(--ink); color: var(--bg-000); }
+  .home-tab.is-add { color: var(--ink-subtle); }
+  .home-tab:disabled { opacity: 0.4; cursor: default; }
+  .home-tab:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .home-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; padding: 40px; border-radius: 20px; background: var(--bg-100); }
+  .home-empty p { margin: 0; color: var(--ink-muted); }
+  .home-empty strong { color: var(--ink); }
+  .home-hint { margin: 0; color: var(--ink-muted); font-size: 13px; }
+  .add-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: var(--space-3); }
+  .add-tile { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 8px 8px 12px; border: 0; border-radius: var(--radius-lg); background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: background-color 120ms ease; }
+  .add-tile:hover { background: var(--bg-200); }
+  .add-tile:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .add-stage { display: grid; place-items: center; height: 170px; margin-bottom: var(--space-2); border-radius: var(--radius-md); background-color: var(--bg-000); background-image: radial-gradient(circle, var(--line-strong) 1px, transparent 1.2px); background-size: 12px 12px; box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; }
+  .add-name { padding: 0 4px; font-size: 14px; font-weight: 500; }
+  .add-desc { padding: 0 4px; font-size: 13px; color: var(--ink-muted); }
+  .add-edit { display: grid; grid-template-columns: minmax(0, 1fr) 460px; gap: var(--space-6); align-items: start; }
+  .add-form { display: flex; flex-direction: column; gap: var(--space-4); }
+  .add-note { margin: -4px 0 0; font-size: 13px; color: var(--ink-muted); }
+  .add-live { display: flex; flex-direction: column; align-items: center; gap: var(--space-3); padding: var(--space-4) var(--space-4) var(--space-6); border-radius: var(--radius-md); background-color: var(--bg-000); background-image: radial-gradient(circle, var(--line-strong) 1px, transparent 1.2px); background-size: 12px 12px; box-shadow: inset 0 0 0 1px var(--line); }
+  .add-live-label { align-self: flex-start; font-size: 12px; color: var(--ink-muted); }
+  @media (max-width: 860px) { .add-edit { grid-template-columns: 1fr; } }
+</style>

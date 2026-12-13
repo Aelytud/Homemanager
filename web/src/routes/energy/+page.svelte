@@ -4,7 +4,6 @@
     BarChart,
     BarList,
     Card,
-    EnergyFlowDiagram,
     Gauge,
     KpiStrip,
     PageHeader,
@@ -16,6 +15,7 @@
     type KpiItem
   } from '@aelytud/kronos-ui';
   import { getEnergy, getOverview, refreshEnergy } from '$lib/state/home.svelte.js';
+  import EnergyFlow from '$lib/components/EnergyFlow.svelte';
 
   let range = $state<'day' | 'week' | 'month'>('day');
   let loading = $state(false);
@@ -123,22 +123,7 @@
   <div class="u-main-body" style="padding: 0 var(--space-6) var(--space-8); display: flex; flex-direction: column; gap: var(--space-5)">
     <div class="h-energy-hero">
       <Card title="Power distribution" description="Live flow across solar, battery storage, grid tie, and home load">
-        <EnergyFlowDiagram
-          solarW={energy?.flow.solarW ?? 0}
-          homeW={energy?.flow.homeW ?? 0}
-          gridImportW={energy?.flow.gridImportW ?? 0}
-          gridExportW={energy?.flow.gridExportW ?? 0}
-          batteryChargeW={energy?.flow.batteryChargeW ?? 0}
-          batteryDischargeW={energy?.flow.batteryDischargeW ?? 0}
-          batterySocPct={energy?.flow.batterySocPct ?? null}
-          solarKwh={energy?.totals.solarKwh ?? 0}
-          homeKwh={energy?.totals.homeKwh ?? 0}
-          gridImportKwh={energy?.totals.gridImportKwh ?? 0}
-          gridExportKwh={energy?.totals.gridExportKwh ?? 0}
-          batteryChargedKwh={energy?.totals.batteryChargedKwh ?? 0}
-          batteryDischargedKwh={energy?.totals.batteryDischargedKwh ?? 0}
-          hasBattery={energy?.flow.hasBattery ?? true}
-        />
+        {#if energy}<EnergyFlow flow={energy.flow} />{/if}
       </Card>
 
       <div style="display: flex; flex-direction: column; gap: var(--space-4)">

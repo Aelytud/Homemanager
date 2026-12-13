@@ -1,4 +1,5 @@
-import { pushToast } from '@aelytud/kronos-ui';
+import { isMockData, pushToast } from '@aelytud/kronos-ui';
+import { tickMock } from '../mock/homemanager.js';
 import { api } from '../api/client.js';
 import { homeApi } from '../api/homemanager.js';
 import { session } from './session.svelte.js';
@@ -28,7 +29,7 @@ let scenes = $state<SceneItem[]>([]);
 let logs = $state<LogLineItem[]>([]);
 let overview = $state<OverviewResponse | null>(null);
 let energy = $state<EnergyDashboard | null>(null);
-let dashboard = $state<DashboardLayoutResponse | null>(null);
+let dashboards = $state<DashboardLayoutResponse[] | null>(null);
 let topology = $state<TopologyGraph>({ zones: [], nodes: [], links: [] });
 let wsConnected = $state(false);
 let socket: WebSocket | null = null;
@@ -46,7 +47,7 @@ export async function refreshAll(range = '24h'): Promise<void> {
   if (canHome) {
     tasks.push(
       api.get<OverviewResponse>(`/api/v1/overview?range=${range}`).then((r) => (overview = r)),
-      homeApi.getHomeDashboard().then((r) => (dashboard = r))
+      homeApi.listDashboards().then((r) => (dashboards = r))
     );
   }
   if (canEnergy) {
@@ -93,16 +94,50 @@ export async function refreshEnergy(range: 'day' | 'week' | 'month' = 'day'): Pr
   return energy;
 }
 
-export async function saveHomeDashboard(widgets: DashboardWidgetDto[]): Promise<DashboardLayoutResponse> {
-  const next = await homeApi.saveHomeDashboard(widgets);
-  dashboard = next;
+function putDashboard(next: DashboardLayoutResponse): DashboardLayoutResponse {
+  const list = dashboards ?? [];
+  dashboards = (list.some((d) => d.dashboardId === next.dashboardId) ? list.map((d) => (d.dashboardId === next.dashboardId ? next : d)) : [...list, next]).sort(
+    (a, b) => a.position - b.position
+  );
   return next;
 }
 
-export async function resetHomeDashboard(): Promise<DashboardLayoutResponse> {
-  const next = await homeApi.resetHomeDashboard();
-  dashboard = next;
-  return next;
+export async function saveDashboard(
+  id: string,
+  widgets: DashboardWidgetDto[],
+  meta: { title?: string; icon?: string | null; position?: number } = {}
+): Promise<DashboardLayoutResponse> {
+  return putDashboard(await homeApi.saveDashboard(id, { widgets, ...meta }));
+}
+
+export async function resetDashboard(id: string): Promise<DashboardLayoutResponse> {
+  return putDashboard(await homeApi.resetDashboard(id));
+}
+
+export async function createDashboard(title: string): Promise<DashboardLayoutResponse> {
+  return putDashboard(await homeApi.createDashboard(title));
+}
+
+export async function deleteDashboard(id: string): Promise<void> {
+  await homeApi.deleteDashboard(id);
+  dashboards = (dashboards ?? []).filter((d) => d.dashboardId !== id);
+}
+
+/** The tab the person last looked at; the display shows the same one. */
+const TAB_KEY = 'homemanager:tab';
+export function lastTab(): string {
+  try {
+    return localStorage.getItem(TAB_KEY) ?? 'home';
+  } catch {
+    return 'home';
+  }
+}
+export function rememberTab(id: string): void {
+  try {
+    localStorage.setItem(TAB_KEY, id);
+  } catch {
+    // Private mode: the display falls back to Home.
+  }
 }
 
 export async function sendCommand(
@@ -201,7 +236,13 @@ export async function startPairing(
   return res.pairing;
 }
 
+let mockTimer: ReturnType<typeof setInterval> | null = null;
+
 export function disconnectWs(): void {
+  if (mockTimer) {
+    clearInterval(mockTimer);
+    mockTimer = null;
+  }
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
@@ -216,7 +257,16 @@ export function disconnectWs(): void {
 
 export function connectWs(): void {
   if (typeof window === 'undefined' || !session.can('home.read')) return;
-  if (socket) return;
+  if (socket || mockTimer) return;
+
+  // TEMPORARY: mock data has no socket; sensors drift on a timer instead.
+  if (isMockData()) {
+    wsConnected = true;
+    mockTimer = setInterval(() => {
+      for (const next of tickMock()) entities = entities.map((e) => (e.id === next.id ? next : e));
+    }, 3000);
+    return;
+  }
 
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const ws = new WebSocket(`${proto}//${window.location.host}/api/v1/ws`);
@@ -303,8 +353,12 @@ export function getOverview(): OverviewResponse | null {
 export function getEnergy(): EnergyDashboard | null {
   return energy;
 }
-export function getDashboard(): DashboardLayoutResponse | null {
-  return dashboard;
+export function getDashboards(): DashboardLayoutResponse[] | null {
+  return dashboards;
+}
+
+export function getDashboard(id = 'home'): DashboardLayoutResponse | null {
+  return dashboards?.find((d) => d.dashboardId === id) ?? null;
 }
 export function getTopology(): TopologyGraph {
   return topology;

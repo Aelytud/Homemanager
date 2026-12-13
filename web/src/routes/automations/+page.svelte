@@ -9,11 +9,11 @@
     Input,
     PageHeader,
     Select,
-    SubNav,
+    Tabs,
     Switch,
     Table,
     pushToast,
-    type SubNavItem,
+    type TabItem,
     type TableColumn
   } from '@aelytud/kronos-ui';
   import { errorMessage } from '@aelytud/kronos-ui';
@@ -50,10 +50,10 @@
   const canTrigger = $derived(session.can('automations.trigger'));
   const canWrite = $derived(session.can('automations.write'));
 
-  const subNavItems = $derived<SubNavItem[]>([
-    { id: 'automations', label: 'Automations', icon: 'zap', count: automations.length },
-    { id: 'scenes', label: 'Scenes', icon: 'lightbulb', count: scenes.length },
-    { id: 'runs', label: 'Run history', icon: 'clock', count: runs.length }
+  const subNavItems = $derived<TabItem[]>([
+    { value: 'automations', label: 'Automations', count: automations.length },
+    { value: 'scenes', label: 'Scenes', count: scenes.length },
+    { value: 'runs', label: 'Run history', count: runs.length }
   ]);
 
   // Structured automation editor state
@@ -247,7 +247,7 @@
   </PageHeader>
 
   <div class="u-main-body" style="padding: 0 var(--space-6) var(--space-8); display: flex; flex-direction: column; gap: var(--space-5)">
-    <SubNav items={subNavItems} bind:active={tab} />
+    <Tabs items={subNavItems} bind:value={tab} />
 
     {#if tab === 'automations'}
       {#if automations.length === 0}

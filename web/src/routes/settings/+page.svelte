@@ -17,11 +17,11 @@
     Section,
     SettingRow,
     Status,
-    SubNav,
+    Tabs,
     Table,
     errorMessage,
     pushToast,
-    type SubNavItem,
+    type TabItem,
     type TableColumn
   } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
@@ -50,18 +50,18 @@
   const canManageBridges = $derived(session.can('bridges.manage'));
   const canTokens = $derived(session.can('tokens.manage'));
 
-  const subNavItems = $derived.by<SubNavItem[]>(() => {
-    const items: SubNavItem[] = [
-      { id: 'general', label: 'Rooms & General', icon: 'home', count: areas.length }
+  const subNavItems = $derived.by<TabItem[]>(() => {
+    const items: TabItem[] = [
+      { value: 'general', label: 'Rooms & General', count: areas.length }
     ];
     if (session.can('bridges.read')) {
-      items.push({ id: 'integrations', label: 'Integrations', icon: 'plug', count: bridges.length });
+      items.push({ value: 'integrations', label: 'Integrations', count: bridges.length });
     }
     if (canTokens) {
-      items.push({ id: 'tokens', label: 'API tokens', icon: 'key' });
+      items.push({ value: 'tokens', label: 'API tokens' });
     }
     if (session.canViewAccess) {
-      items.push({ id: 'access', label: 'Access & Groups', icon: 'shield' });
+      items.push({ value: 'access', label: 'Access & Groups' });
     }
     return items;
   });
@@ -176,7 +176,7 @@
   />
 
   <div class="h-settings-body">
-    <SubNav items={subNavItems} active={tab} onchange={switchTab} />
+    <Tabs items={subNavItems} value={tab} onchange={switchTab} />
 
     {#if tab === 'general'}
       <Section title="Rooms & areas">
