@@ -60,7 +60,10 @@
   const kind = $derived(KIND_ALIASES[card.kind] ?? card.kind);
   const entities = $derived(getEntities());
   const areas = $derived(getAreas());
-  const target = $derived(entities.find((e) => e.id === card.config.entityId) ?? null);
+  // A climate card without a chosen device shows the first thermostat in the home.
+  const target = $derived(
+    entities.find((e) => e.id === card.config.entityId) ?? (kind === 'climate' && !card.config.entityId ? (entities.find((e) => e.domain === 'climate') ?? null) : null)
+  );
   const area = $derived(areas.find((a) => a.id === card.config.areaId) ?? null);
   const facts = $derived(area ? roomFacts(area.id) : null);
 

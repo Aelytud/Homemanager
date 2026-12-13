@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     AreaChart,
+    Badge,
     Button,
     EntityTile,
     FilterBar,
@@ -19,6 +20,7 @@
   } from '@aelytud/kronos-ui';
   import { page } from '$app/state';
   import DeviceTile from '$lib/tiles/DeviceTile.svelte';
+  import { protocolTone } from '$lib/types/homemanager.js';
   import { entityIcon, isOn, stateText, toggleCommand } from '$lib/entity.js';
   import { api } from '$lib/api/client.js';
   import { session } from '$lib/state/session.svelte.js';
@@ -138,6 +140,11 @@
     const c = toggleCommand(e, next);
     await sendCommand(e.id, c.action, c.params);
   }
+
+  async function setLights(lights: EntityItem[], on: boolean): Promise<void> {
+    if (!canControl) return;
+    await Promise.all(lights.map((e) => sendCommand(e.id, on ? 'turn_on' : 'turn_off'))).catch(() => undefined);
+  }
 </script>
 
 {#snippet nameCell(e: EntityItem)}
@@ -188,8 +195,17 @@
         </Table>
       {:else}
       {#each groupedByRoom as [roomId, group] (roomId)}
+        {@const lights = group.entities.filter((e) => e.domain === 'light')}
         <section class="dv-room">
-          <h2 class="dv-room-h">{group.label} <span>{group.entities.length}</span></h2>
+          <div class="dv-room-top">
+            <h2 class="dv-room-h">{group.label} <span>{group.entities.length}</span></h2>
+            {#if lights.length && canControl}
+              <div class="dv-room-actions">
+                <Button size="sm" variant="ghost" icon="lightbulb" onclick={() => void setLights(lights, true)}>All on</Button>
+                <Button size="sm" variant="ghost" onclick={() => void setLights(lights, false)}>All off</Button>
+              </div>
+            {/if}
+          </div>
           <div class="dv-grid">
             {#each group.entities as entity (entity.id)}
               <div class="dv-cell" class:is-wide={(entity.domain === 'light' && entity.capabilities.includes('brightness')) || entity.domain === 'climate'}>
@@ -215,6 +231,7 @@
         <Status tone={selectedDevice?.status === 'online' ? 'success' : 'warning'}>
           {selectedDevice?.status ?? 'online'}
         </Status>
+        <Badge tone={protocolTone(selectedEntity.protocol)} dot>{selectedEntity.protocol}</Badge>
       {/snippet}
 
       <div style="display: flex; flex-direction: column; gap: var(--space-4)">
@@ -285,11 +302,13 @@
         {#if historyPoints.length > 1}
           <AreaChart
             label="24h trend"
-            series={[{ name: selectedEntity.name, data: historyPoints }]}
+            series={[{ name: selectedEntity.name, color: selectedEntity.domain === 'power' ? 'amber' : selectedEntity.domain === 'climate' ? 'orange' : 'sky', data: historyPoints }]}
             labels={historyLabels}
-            height={160}
+            unit={selectedEntity.unit ?? ''}
+            height={170}
             fill
-            smooth
+            toolbar
+            exportable
             legend={false}
           />
         {/if}
@@ -302,6 +321,8 @@
   .dv-room { display: flex; flex-direction: column; gap: var(--space-3); margin-top: var(--space-4); }
   .dv-room + .dv-room { margin-top: var(--space-6); }
   .dv-room-h { display: flex; align-items: baseline; gap: var(--space-2); margin: 0; font-size: 18px; font-weight: 650; }
+  .dv-room-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
+  .dv-room-actions { display: flex; gap: 4px; }
   .dv-grid { display: grid; grid-auto-flow: dense; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); grid-auto-rows: minmax(132px, auto); gap: 10px; }
   .dv-cell { position: relative; }
   .dv-cell.is-wide { grid-column: span 2; }

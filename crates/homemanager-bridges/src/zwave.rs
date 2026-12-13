@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,10 +14,11 @@ use uuid::Uuid;
 
 use homemanager_core::config::ZwaveBridgeConfig;
 use homemanager_core::model::{
-    BridgeInfo, Device, DeviceStatus, Domain, Entity, EntityCommand, PairingRequest,
+    BridgeInfo, Device, DeviceStatus, Domain, Entity, EntityCommand, HistoryPoint, PairingRequest,
     PairingResponse, Protocol,
 };
 
+use crate::zigbee_mqtt::slugify;
 use crate::{BridgeContext, ProtocolBridge};
 
 pub struct ZwaveBridge {
@@ -25,7 +26,9 @@ pub struct ZwaveBridge {
     cfg: ZwaveBridgeConfig,
     info: RwLock<BridgeInfo>,
     tx_cmd: RwLock<Option<mpsc::UnboundedSender<String>>>,
-    entity_nodes: RwLock<HashMap<String, (u64, u64)>>,
+    entity_nodes: RwLock<HashMap<String, (u64, u64, String)>>,
+    known_devices: RwLock<HashSet<String>>,
+    known_entities: RwLock<HashSet<String>>,
 }
 
 impl ZwaveBridge {
@@ -51,13 +54,15 @@ impl ZwaveBridge {
                 detail: if cfg.enabled {
                     "Connecting to Z-Wave JS server".to_string()
                 } else {
-                    "Disabled in config/homemanager.yaml".to_string()
+                    "Disabled in homemanager.yaml".to_string()
                 },
                 last_updated: now,
             }),
             cfg,
             tx_cmd: RwLock::new(None),
             entity_nodes: RwLock::new(HashMap::new()),
+            known_devices: RwLock::new(HashSet::new()),
+            known_entities: RwLock::new(HashSet::new()),
         })
     }
 
@@ -68,9 +73,13 @@ impl ZwaveBridge {
         detail: String,
         version: Option<String>,
     ) {
+        let dev_count = self.known_devices.read().await.len();
+        let ent_count = self.known_entities.read().await.len();
         let mut info = self.info.write().await;
         info.status = status;
         info.detail = detail;
+        info.device_count = dev_count;
+        info.entity_count = ent_count;
         if let Some(v) = version {
             info.version = v;
         }
@@ -78,8 +87,63 @@ impl ZwaveBridge {
         ctx.registry.upsert_bridge(info.clone()).await;
     }
 
+    async fn refresh_counts(&self, ctx: &BridgeContext) {
+        let dev_count = self.known_devices.read().await.len();
+        let ent_count = self.known_entities.read().await.len();
+        let mut info = self.info.write().await;
+        if info.device_count != dev_count || info.entity_count != ent_count {
+            info.device_count = dev_count;
+            info.entity_count = ent_count;
+            info.last_updated = Utc::now();
+            ctx.registry.upsert_bridge(info.clone()).await;
+        }
+    }
+
+    async fn persist_entity(&self, ctx: &BridgeContext, entity: &Entity) {
+        ctx.registry.upsert_entity(entity.clone()).await;
+        if let Err(err) = ctx.store.upsert_entity(entity).await {
+            warn!(bridge = %self.id, entity = %entity.id, error = %err, "failed to persist z-wave entity");
+        }
+        self.known_entities.write().await.insert(entity.id.clone());
+    }
+
+    async fn record_state_update(
+        &self,
+        ctx: &BridgeContext,
+        entity_id: &str,
+        state: String,
+        numeric_value: Option<f64>,
+        attrs_patch: Option<Value>,
+    ) {
+        if let Some(ent) = ctx
+            .registry
+            .update_entity_state(entity_id, state, numeric_value, attrs_patch, &self.id)
+            .await
+        {
+            if let Err(err) = ctx.store.upsert_entity(&ent).await {
+                warn!(bridge = %self.id, entity = %ent.id, error = %err, "failed to update z-wave entity");
+            }
+            if let Err(err) = ctx
+                .store
+                .record_history(&HistoryPoint {
+                    recorded_at: ent.last_updated,
+                    entity_id: ent.id,
+                    state: ent.state,
+                    numeric_value: ent.numeric_value,
+                    attributes: ent.attributes,
+                })
+                .await
+            {
+                warn!(bridge = %self.id, entity = %entity_id, error = %err, "failed to record z-wave history");
+            }
+        }
+    }
+
     async fn run_connection(self: &Arc<Self>, ctx: &BridgeContext) -> Result<()> {
-        let (ws_stream, _) = tokio_tungstenite::connect_async(&self.cfg.ws_url).await?;
+        let (ws_stream, _) = tokio::select! {
+            () = ctx.shutdown.cancelled() => return Ok(()),
+            conn = tokio_tungstenite::connect_async(&self.cfg.ws_url) => conn?,
+        };
         let (mut write, mut read) = ws_stream.split();
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<String>();
         *self.tx_cmd.write().await = Some(cmd_tx.clone());
@@ -92,7 +156,15 @@ impl ZwaveBridge {
             }
         });
 
-        while let Some(frame) = read.next().await {
+        let mut loop_err = None;
+        loop {
+            let next = tokio::select! {
+                () = ctx.shutdown.cancelled() => None,
+                frame = read.next() => frame,
+            };
+            let Some(frame) = next else {
+                break;
+            };
             match frame {
                 Ok(Message::Text(txt)) => {
                     if let Ok(val) = serde_json::from_str::<Value>(&txt) {
@@ -101,8 +173,8 @@ impl ZwaveBridge {
                 }
                 Ok(Message::Close(_)) => break,
                 Err(err) => {
-                    writer.abort();
-                    return Err(err.into());
+                    loop_err = Some(err);
+                    break;
                 }
                 _ => {}
             }
@@ -110,6 +182,9 @@ impl ZwaveBridge {
 
         writer.abort();
         *self.tx_cmd.write().await = None;
+        if let Some(err) = loop_err {
+            return Err(err.into());
+        }
         Ok(())
     }
 
@@ -158,6 +233,7 @@ impl ZwaveBridge {
                     for node in nodes {
                         self.ingest_node(ctx, node).await;
                     }
+                    self.refresh_counts(ctx).await;
                 }
             }
             "event" => {
@@ -165,10 +241,16 @@ impl ZwaveBridge {
                     && ev.get("source").and_then(|v| v.as_str()) == Some("node")
                 {
                     let node_id = ev.get("nodeId").and_then(Value::as_u64).unwrap_or(0);
-                    if ev.get("event").and_then(|v| v.as_str()) == Some("value updated")
+                    let ev_name = ev.get("event").and_then(|v| v.as_str()).unwrap_or("");
+                    if ev_name == "value updated"
                         && let Some(args) = ev.get("args")
                     {
                         self.apply_value_updated(ctx, node_id, args).await;
+                    } else if ev_name == "ready"
+                        && let Some(node) = ev.get("nodeState")
+                    {
+                        self.ingest_node(ctx, node).await;
+                        self.refresh_counts(ctx).await;
                     }
                 }
             }
@@ -189,11 +271,17 @@ impl ZwaveBridge {
             .filter(|s| !s.is_empty())
             .unwrap_or("Z-Wave Node")
             .to_string();
+        let ready = node.get("ready").and_then(Value::as_bool).unwrap_or(true);
         let dev_id = format!("zwave_{node_id}");
+        let existing_area = ctx
+            .registry
+            .get_device(&dev_id)
+            .await
+            .and_then(|d| d.area_id);
         let device = Device {
             id: dev_id.clone(),
             name: name.clone(),
-            area_id: None,
+            area_id: existing_area.clone(),
             protocol: Protocol::Zwave,
             bridge_id: self.id.clone(),
             manufacturer: node
@@ -212,38 +300,190 @@ impl ZwaveBridge {
                 .unwrap_or("1.0")
                 .to_string(),
             ieee_or_node_id: format!("node-{node_id}"),
-            status: DeviceStatus::Online,
+            status: if ready {
+                DeviceStatus::Online
+            } else {
+                DeviceStatus::Pairing
+            },
             lqi: None,
             battery_pct: None,
             last_seen: Utc::now(),
             metadata: json!({ "node_id": node_id }),
         };
         ctx.registry.upsert_device(device.clone()).await;
-        let _ = ctx.store.upsert_device(&device).await;
+        if let Err(err) = ctx.store.upsert_device(&device).await {
+            warn!(bridge = %self.id, device = %dev_id, error = %err, "failed to persist z-wave device");
+        }
+        self.known_devices.write().await.insert(dev_id.clone());
 
         let now = Utc::now();
-        let entity = Entity {
-            id: format!("switch.zwave_{node_id}"),
-            device_id: dev_id,
-            area_id: None,
-            bridge_id: self.id.clone(),
-            protocol: Protocol::Zwave,
-            name,
-            domain: Domain::Switch,
-            state: "off".to_string(),
-            numeric_value: None,
-            unit: None,
-            attributes: json!({ "node_id": node_id }),
-            capabilities: vec!["on_off".to_string()],
-            last_changed: now,
-            last_updated: now,
-        };
-        self.entity_nodes
-            .write()
-            .await
-            .insert(entity.id.clone(), (node_id, 37));
-        ctx.registry.upsert_entity(entity.clone()).await;
-        let _ = ctx.store.upsert_entity(&entity).await;
+        let mut created_any = false;
+        if let Some(values) = node.get("values").and_then(Value::as_array) {
+            for v in values {
+                let cc = v.get("commandClass").and_then(Value::as_u64).unwrap_or(0);
+                let prop = v.get("property").and_then(Value::as_str).unwrap_or("");
+                if cc == 37 && prop == "currentValue" {
+                    let on = v.get("value").and_then(Value::as_bool).unwrap_or(false);
+                    let entity = Entity {
+                        id: format!("switch.zwave_{node_id}"),
+                        device_id: dev_id.clone(),
+                        area_id: existing_area.clone(),
+                        bridge_id: self.id.clone(),
+                        protocol: Protocol::Zwave,
+                        name: name.clone(),
+                        domain: Domain::Switch,
+                        state: if on { "on" } else { "off" }.to_string(),
+                        numeric_value: None,
+                        unit: None,
+                        attributes: json!({ "node_id": node_id, "cc": 37 }),
+                        capabilities: vec!["on_off".to_string()],
+                        last_changed: now,
+                        last_updated: now,
+                    };
+                    self.entity_nodes
+                        .write()
+                        .await
+                        .insert(entity.id.clone(), (node_id, 37, "targetValue".to_string()));
+                    self.persist_entity(ctx, &entity).await;
+                    created_any = true;
+                } else if cc == 38 && prop == "currentValue" {
+                    let level = v.get("value").and_then(Value::as_u64).unwrap_or(0);
+                    let pct = ((level.min(99) as f64 / 99.0) * 100.0).round();
+                    let entity = Entity {
+                        id: format!("light.zwave_{node_id}"),
+                        device_id: dev_id.clone(),
+                        area_id: existing_area.clone(),
+                        bridge_id: self.id.clone(),
+                        protocol: Protocol::Zwave,
+                        name: name.clone(),
+                        domain: Domain::Light,
+                        state: if level > 0 { "on" } else { "off" }.to_string(),
+                        numeric_value: Some(pct),
+                        unit: Some("%".to_string()),
+                        attributes: json!({ "node_id": node_id, "cc": 38, "brightness": pct }),
+                        capabilities: vec!["on_off".to_string(), "brightness".to_string()],
+                        last_changed: now,
+                        last_updated: now,
+                    };
+                    self.entity_nodes
+                        .write()
+                        .await
+                        .insert(entity.id.clone(), (node_id, 38, "targetValue".to_string()));
+                    self.persist_entity(ctx, &entity).await;
+                    created_any = true;
+                } else if cc == 98 && prop == "currentMode" {
+                    let mode = v.get("value").and_then(Value::as_u64).unwrap_or(255);
+                    let state = if mode == 255 { "locked" } else { "unlocked" };
+                    let entity = Entity {
+                        id: format!("lock.zwave_{node_id}"),
+                        device_id: dev_id.clone(),
+                        area_id: existing_area.clone(),
+                        bridge_id: self.id.clone(),
+                        protocol: Protocol::Zwave,
+                        name: name.clone(),
+                        domain: Domain::Lock,
+                        state: state.to_string(),
+                        numeric_value: None,
+                        unit: None,
+                        attributes: json!({ "node_id": node_id, "cc": 98 }),
+                        capabilities: vec!["lock".to_string()],
+                        last_changed: now,
+                        last_updated: now,
+                    };
+                    self.entity_nodes
+                        .write()
+                        .await
+                        .insert(entity.id.clone(), (node_id, 98, "targetMode".to_string()));
+                    self.persist_entity(ctx, &entity).await;
+                    created_any = true;
+                } else if matches!(cc, 49 | 50 | 128)
+                    && let Some(val) = v.get("value").and_then(Value::as_f64)
+                {
+                    let prop_label = v
+                        .get("propertyKeyName")
+                        .or_else(|| v.get("propertyName"))
+                        .and_then(Value::as_str)
+                        .unwrap_or(if cc == 128 { "battery" } else { prop });
+                    let unit = v
+                        .pointer("/metadata/unit")
+                        .and_then(Value::as_str)
+                        .map(String::from)
+                        .or_else(|| (cc == 128).then(|| "%".to_string()));
+                    let slug = slugify(prop_label);
+                    let entity = Entity {
+                        id: format!("sensor.zwave_{node_id}_{slug}"),
+                        device_id: dev_id.clone(),
+                        area_id: existing_area.clone(),
+                        bridge_id: self.id.clone(),
+                        protocol: Protocol::Zwave,
+                        name: format!("{name} {prop_label}"),
+                        domain: Domain::Sensor,
+                        state: format!("{val}"),
+                        numeric_value: Some(val),
+                        unit,
+                        attributes: json!({ "node_id": node_id, "cc": cc, "property": prop_label }),
+                        capabilities: vec![],
+                        last_changed: now,
+                        last_updated: now,
+                    };
+                    self.persist_entity(ctx, &entity).await;
+                    created_any = true;
+                } else if cc == 113 {
+                    let prop_label = v
+                        .get("propertyKeyName")
+                        .or_else(|| v.get("propertyName"))
+                        .and_then(Value::as_str)
+                        .unwrap_or(prop);
+                    let active = v
+                        .get("value")
+                        .and_then(|x| x.as_u64().map(|n| n > 0).or_else(|| x.as_bool()))
+                        .unwrap_or(false);
+                    let slug = slugify(prop_label);
+                    let entity = Entity {
+                        id: format!("binary_sensor.zwave_{node_id}_{slug}"),
+                        device_id: dev_id.clone(),
+                        area_id: existing_area.clone(),
+                        bridge_id: self.id.clone(),
+                        protocol: Protocol::Zwave,
+                        name: format!("{name} {prop_label}"),
+                        domain: Domain::BinarySensor,
+                        state: if active { "on" } else { "off" }.to_string(),
+                        numeric_value: Some(if active { 1.0 } else { 0.0 }),
+                        unit: None,
+                        attributes: json!({ "node_id": node_id, "cc": cc }),
+                        capabilities: vec![],
+                        last_changed: now,
+                        last_updated: now,
+                    };
+                    self.persist_entity(ctx, &entity).await;
+                    created_any = true;
+                }
+            }
+        }
+
+        if !created_any {
+            let entity = Entity {
+                id: format!("switch.zwave_{node_id}"),
+                device_id: dev_id,
+                area_id: existing_area,
+                bridge_id: self.id.clone(),
+                protocol: Protocol::Zwave,
+                name,
+                domain: Domain::Switch,
+                state: "off".to_string(),
+                numeric_value: None,
+                unit: None,
+                attributes: json!({ "node_id": node_id }),
+                capabilities: vec!["on_off".to_string()],
+                last_changed: now,
+                last_updated: now,
+            };
+            self.entity_nodes
+                .write()
+                .await
+                .insert(entity.id.clone(), (node_id, 37, "targetValue".to_string()));
+            self.persist_entity(ctx, &entity).await;
+        }
     }
 
     async fn apply_value_updated(&self, ctx: &BridgeContext, node_id: u64, args: &Value) {
@@ -251,20 +491,92 @@ impl ZwaveBridge {
             .get("commandClass")
             .and_then(Value::as_u64)
             .unwrap_or(0);
-        if cc == 37
-            && let Some(on) = args.get("newValue").and_then(Value::as_bool)
-        {
-            let id = format!("switch.zwave_{node_id}");
-            let _ = ctx
-                .registry
-                .update_entity_state(
+        match cc {
+            37 => {
+                if let Some(on) = args.get("newValue").and_then(Value::as_bool) {
+                    let id = format!("switch.zwave_{node_id}");
+                    self.record_state_update(
+                        ctx,
+                        &id,
+                        if on { "on" } else { "off" }.to_string(),
+                        None,
+                        None,
+                    )
+                    .await;
+                }
+            }
+            38 => {
+                if let Some(level) = args.get("newValue").and_then(Value::as_u64) {
+                    let pct = ((level.min(99) as f64 / 99.0) * 100.0).round();
+                    let id = format!("light.zwave_{node_id}");
+                    self.record_state_update(
+                        ctx,
+                        &id,
+                        if level > 0 { "on" } else { "off" }.to_string(),
+                        Some(pct),
+                        Some(json!({ "brightness": pct })),
+                    )
+                    .await;
+                }
+            }
+            98 => {
+                if let Some(mode) = args.get("newValue").and_then(Value::as_u64) {
+                    let state = if mode == 255 { "locked" } else { "unlocked" };
+                    let id = format!("lock.zwave_{node_id}");
+                    self.record_state_update(ctx, &id, state.to_string(), None, None)
+                        .await;
+                }
+            }
+            49 | 50 | 128 => {
+                if let Some(val) = args.get("newValue").and_then(Value::as_f64) {
+                    let prop = args
+                        .get("propertyKeyName")
+                        .or_else(|| args.get("propertyName"))
+                        .or_else(|| args.get("property"))
+                        .and_then(Value::as_str)
+                        .unwrap_or(if cc == 128 { "battery" } else { "value" });
+                    let slug = slugify(prop);
+                    let id = format!("sensor.zwave_{node_id}_{slug}");
+                    self.record_state_update(ctx, &id, format!("{val}"), Some(val), None)
+                        .await;
+                    if cc == 128
+                        && let Some(mut dev) =
+                            ctx.registry.get_device(&format!("zwave_{node_id}")).await
+                    {
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        {
+                            dev.battery_pct = Some(i32::from(val.clamp(0.0, 100.0).round() as u8));
+                        }
+                        dev.last_seen = Utc::now();
+                        ctx.registry.upsert_device(dev.clone()).await;
+                        if let Err(err) = ctx.store.upsert_device(&dev).await {
+                            warn!(bridge = %self.id, device = %dev.id, error = %err, "failed to update battery");
+                        }
+                    }
+                }
+            }
+            113 => {
+                let prop = args
+                    .get("propertyKeyName")
+                    .or_else(|| args.get("propertyName"))
+                    .or_else(|| args.get("property"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("event");
+                let active = args
+                    .get("newValue")
+                    .and_then(|x| x.as_u64().map(|n| n > 0).or_else(|| x.as_bool()))
+                    .unwrap_or(false);
+                let id = format!("binary_sensor.zwave_{node_id}_{}", slugify(prop));
+                self.record_state_update(
+                    ctx,
                     &id,
-                    if on { "on" } else { "off" }.to_string(),
+                    if active { "on" } else { "off" }.to_string(),
+                    Some(if active { 1.0 } else { 0.0 }),
                     None,
-                    None,
-                    &self.id,
                 )
                 .await;
+            }
+            _ => {}
         }
     }
 }
@@ -288,9 +600,14 @@ impl ProtocolBridge for ZwaveBridge {
         if !self.cfg.enabled {
             return;
         }
-        loop {
+        while !ctx.shutdown.is_cancelled() {
             match self.run_connection(&ctx).await {
-                Ok(()) => info!("zwave-js connection closed, reconnecting"),
+                Ok(()) => {
+                    if ctx.shutdown.is_cancelled() {
+                        break;
+                    }
+                    info!("zwave-js connection closed, reconnecting");
+                }
                 Err(err) => {
                     warn!(error = %err, "zwave-js-ui unavailable");
                     self.update_status(
@@ -302,7 +619,10 @@ impl ProtocolBridge for ZwaveBridge {
                     .await;
                 }
             }
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            tokio::select! {
+                () = ctx.shutdown.cancelled() => break,
+                () = tokio::time::sleep(Duration::from_secs(5)) => {}
+            }
         }
     }
 
@@ -313,17 +633,31 @@ impl ProtocolBridge for ZwaveBridge {
             .await
             .clone()
             .ok_or_else(|| anyhow!("Z-Wave JS UI is not connected"))?;
-        let (node_id, cc) = self
+        let (node_id, cc, prop) = self
             .entity_nodes
             .read()
             .await
             .get(&cmd.entity_id)
-            .copied()
+            .cloned()
             .ok_or_else(|| anyhow!("unknown Z-Wave entity {}", cmd.entity_id))?;
 
-        let value = match cmd.action.as_str() {
-            "turn_on" => json!(true),
-            "turn_off" => json!(false),
+        let value = match (cc, cmd.action.as_str()) {
+            (37, "turn_on") => json!(true),
+            (37, "turn_off") => json!(false),
+            (38, "turn_on") => json!(99),
+            (38, "turn_off") | (98, "unlock") => json!(0),
+            (38, "set_brightness") => {
+                let pct = cmd
+                    .params
+                    .get("brightness")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(100.0)
+                    .clamp(0.0, 100.0);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let level = (pct / 100.0 * 99.0).round() as u8;
+                json!(level)
+            }
+            (98, "lock") => json!(255),
             _ => return Err(anyhow!("unsupported zwave action: {}", cmd.action)),
         };
 
@@ -331,7 +665,7 @@ impl ProtocolBridge for ZwaveBridge {
             "messageId": Uuid::new_v4().to_string(),
             "command": "node.set_value",
             "nodeId": node_id,
-            "valueId": { "commandClass": cc, "property": "targetValue" },
+            "valueId": { "commandClass": cc, "property": prop },
             "value": value
         });
         tx.send(rpc.to_string())?;

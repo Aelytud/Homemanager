@@ -23,6 +23,4 @@ auth:
 home:
   dir: examples/home
 
-bridges:
-  simulator:
-    enabled: true
+bridges: {}

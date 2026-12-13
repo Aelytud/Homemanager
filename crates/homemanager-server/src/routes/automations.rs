@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 
 use homemanager_core::model::{AutomationDef, HomemanagerEvent, SceneDef};
 use homemanager_core::rbac::{
-    PERM_AUTOMATIONS_READ, PERM_AUTOMATIONS_TRIGGER, PERM_AUTOMATIONS_WRITE,
+    PERM_AUTOMATIONS_READ, PERM_AUTOMATIONS_TRIGGER, PERM_AUTOMATIONS_WRITE, PERM_DEVICES_MANAGE,
+    PERM_DEVICES_READ,
 };
 
 use kronos_auth::Principal;
@@ -36,6 +37,18 @@ pub async fn list_automations(
     Ok(Json(json!({ "automations": automations })))
 }
 
+#[allow(clippy::needless_pass_by_value)]
+fn map_mutation_err(err: anyhow::Error) -> ApiError {
+    let msg = err.to_string();
+    if let Some(rest) = msg.strip_prefix("CONFLICT:") {
+        ApiError::conflict(rest.to_string())
+    } else if let Some(rest) = msg.strip_prefix("NOT_FOUND:") {
+        ApiError::not_found(rest.to_string())
+    } else {
+        ApiError::bad_request(msg)
+    }
+}
+
 pub async fn create_automation(
     user: Principal,
     State(state): State<AppState>,
@@ -49,21 +62,20 @@ pub async fn create_automation(
     if auto.id.trim().is_empty() || auto.name.trim().is_empty() {
         return Err(ApiError::validation("automation name is required").field("name", "required"));
     }
-    let mut all = state.registry.list_automations().await;
-    if all.iter().any(|a| a.id == auto.id) {
-        return Err(ApiError::conflict(format!(
-            "automation '{}' already exists",
-            auto.id
-        )));
-    }
-    all.push(auto.clone());
-    let bundle = state
+    let cloned = auto.clone();
+    let (bundle, saved) = state
         .home
-        .write_automations(&all)
+        .mutate_automations(move |all| {
+            if all.iter().any(|a| a.id == cloned.id) {
+                anyhow::bail!("CONFLICT:automation '{}' already exists", cloned.id);
+            }
+            all.push(cloned.clone());
+            Ok(cloned)
+        })
         .await
-        .map_err(|e| ApiError::internal(e.context("failed to persist automations.yaml")))?;
+        .map_err(map_mutation_err)?;
     state.registry.apply_home(bundle).await;
-    Ok((StatusCode::CREATED, Json(json!({ "automation": auto }))))
+    Ok((StatusCode::CREATED, Json(json!({ "automation": saved }))))
 }
 
 pub async fn update_automation(
@@ -78,18 +90,20 @@ pub async fn update_automation(
     if auto.name.trim().is_empty() {
         return Err(ApiError::validation("automation name is required").field("name", "required"));
     }
-    let mut all = state.registry.list_automations().await;
-    let Some(existing) = all.iter_mut().find(|a| a.id == id) else {
-        return Err(ApiError::not_found("automation not found"));
-    };
-    *existing = auto.clone();
-    let bundle = state
+    let cloned = auto.clone();
+    let (bundle, saved) = state
         .home
-        .write_automations(&all)
+        .mutate_automations(move |all| {
+            let Some(existing) = all.iter_mut().find(|a| a.id == id) else {
+                anyhow::bail!("NOT_FOUND:automation not found");
+            };
+            *existing = cloned.clone();
+            Ok(cloned)
+        })
         .await
-        .map_err(|e| ApiError::internal(e.context("failed to persist automations.yaml")))?;
+        .map_err(map_mutation_err)?;
     state.registry.apply_home(bundle).await;
-    Ok(Json(json!({ "automation": auto })))
+    Ok(Json(json!({ "automation": saved })))
 }
 
 pub async fn delete_automation(
@@ -99,17 +113,18 @@ pub async fn delete_automation(
 ) -> Result<StatusCode, ApiError> {
     user.require_permission(PERM_AUTOMATIONS_WRITE)
         .map_err(|e| ApiError::forbidden(e.to_string()))?;
-    let mut all = state.registry.list_automations().await;
-    let before = all.len();
-    all.retain(|a| a.id != id);
-    if all.len() == before {
-        return Err(ApiError::not_found("automation not found"));
-    }
-    let bundle = state
+    let (bundle, ()) = state
         .home
-        .write_automations(&all)
+        .mutate_automations(move |all| {
+            let before = all.len();
+            all.retain(|a| a.id != id);
+            if all.len() == before {
+                anyhow::bail!("NOT_FOUND:automation not found");
+            }
+            Ok(())
+        })
         .await
-        .map_err(|e| ApiError::internal(e.context("failed to persist automations.yaml")))?;
+        .map_err(map_mutation_err)?;
     state.registry.apply_home(bundle).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -122,18 +137,19 @@ pub async fn toggle_automation(
 ) -> Result<Json<Value>, ApiError> {
     user.require_permission(PERM_AUTOMATIONS_TRIGGER)
         .map_err(|e| ApiError::forbidden(e.to_string()))?;
-    let updated = state
-        .registry
-        .set_automation_enabled(&id, body.enabled)
-        .await
-        .ok_or_else(|| ApiError::not_found("automation not found"))?;
-
-    let all = state.registry.list_automations().await;
-    state
+    let desired = body.enabled;
+    let (bundle, updated) = state
         .home
-        .write_automations(&all)
+        .mutate_automations(move |all| {
+            let Some(item) = all.iter_mut().find(|a| a.id == id) else {
+                anyhow::bail!("NOT_FOUND:automation not found");
+            };
+            item.enabled = desired;
+            Ok(item.clone())
+        })
         .await
-        .map_err(|e| ApiError::internal(e.context("failed to persist automations.yaml")))?;
+        .map_err(map_mutation_err)?;
+    state.registry.apply_home(bundle).await;
     state
         .registry
         .append_log(
@@ -214,21 +230,20 @@ pub async fn create_scene(
     if scene.id.trim().is_empty() || scene.name.trim().is_empty() {
         return Err(ApiError::validation("scene name is required").field("name", "required"));
     }
-    let mut scenes = state.registry.list_scenes().await;
-    if scenes.iter().any(|s| s.id == scene.id) {
-        return Err(ApiError::conflict(format!(
-            "scene '{}' already exists",
-            scene.id
-        )));
-    }
-    scenes.push(scene.clone());
-    let bundle = state
+    let cloned = scene.clone();
+    let (bundle, saved) = state
         .home
-        .write_scenes(&scenes)
+        .mutate_scenes(move |scenes| {
+            if scenes.iter().any(|s| s.id == cloned.id) {
+                anyhow::bail!("CONFLICT:scene '{}' already exists", cloned.id);
+            }
+            scenes.push(cloned.clone());
+            Ok(cloned)
+        })
         .await
-        .map_err(|e| ApiError::internal(e.context("failed to persist scenes.yaml")))?;
+        .map_err(map_mutation_err)?;
     state.registry.apply_home(bundle).await;
-    Ok((StatusCode::CREATED, Json(json!({ "scene": scene }))))
+    Ok((StatusCode::CREATED, Json(json!({ "scene": saved }))))
 }
 
 pub async fn update_scene(
@@ -243,18 +258,20 @@ pub async fn update_scene(
     if scene.name.trim().is_empty() {
         return Err(ApiError::validation("scene name is required").field("name", "required"));
     }
-    let mut scenes = state.registry.list_scenes().await;
-    let Some(existing) = scenes.iter_mut().find(|s| s.id == id) else {
-        return Err(ApiError::not_found("scene not found"));
-    };
-    *existing = scene.clone();
-    let bundle = state
+    let cloned = scene.clone();
+    let (bundle, saved) = state
         .home
-        .write_scenes(&scenes)
+        .mutate_scenes(move |scenes| {
+            let Some(existing) = scenes.iter_mut().find(|s| s.id == id) else {
+                anyhow::bail!("NOT_FOUND:scene not found");
+            };
+            *existing = cloned.clone();
+            Ok(cloned)
+        })
         .await
-        .map_err(|e| ApiError::internal(e.context("failed to persist scenes.yaml")))?;
+        .map_err(map_mutation_err)?;
     state.registry.apply_home(bundle).await;
-    Ok(Json(json!({ "scene": scene })))
+    Ok(Json(json!({ "scene": saved })))
 }
 
 pub async fn delete_scene(
@@ -264,17 +281,18 @@ pub async fn delete_scene(
 ) -> Result<StatusCode, ApiError> {
     user.require_permission(PERM_AUTOMATIONS_WRITE)
         .map_err(|e| ApiError::forbidden(e.to_string()))?;
-    let mut scenes = state.registry.list_scenes().await;
-    let before = scenes.len();
-    scenes.retain(|s| s.id != id);
-    if scenes.len() == before {
-        return Err(ApiError::not_found("scene not found"));
-    }
-    let bundle = state
+    let (bundle, ()) = state
         .home
-        .write_scenes(&scenes)
+        .mutate_scenes(move |scenes| {
+            let before = scenes.len();
+            scenes.retain(|s| s.id != id);
+            if scenes.len() == before {
+                anyhow::bail!("NOT_FOUND:scene not found");
+            }
+            Ok(())
+        })
         .await
-        .map_err(|e| ApiError::internal(e.context("failed to persist scenes.yaml")))?;
+        .map_err(map_mutation_err)?;
     state.registry.apply_home(bundle).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -300,7 +318,12 @@ pub async fn get_home_file(
     State(state): State<AppState>,
     Path(name): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    user.require_permission(PERM_AUTOMATIONS_READ)
+    let required_perm = match name.as_str() {
+        "areas" | "areas.yaml" => PERM_DEVICES_READ,
+        "automations" | "automations.yaml" | "scenes" | "scenes.yaml" => PERM_AUTOMATIONS_READ,
+        _ => return Err(ApiError::not_found(format!("unknown config file: {name}"))),
+    };
+    user.require_permission(required_perm)
         .map_err(|e| ApiError::forbidden(e.to_string()))?;
     let yaml = state
         .home
@@ -317,7 +340,12 @@ pub async fn put_home_file(
     Path(name): Path<String>,
     Json(body): Json<UpdateHomeFileBody>,
 ) -> Result<Json<Value>, ApiError> {
-    user.require_permission(PERM_AUTOMATIONS_WRITE)
+    let required_perm = match name.as_str() {
+        "areas" | "areas.yaml" => PERM_DEVICES_MANAGE,
+        "automations" | "automations.yaml" | "scenes" | "scenes.yaml" => PERM_AUTOMATIONS_WRITE,
+        _ => return Err(ApiError::not_found(format!("unknown config file: {name}"))),
+    };
+    user.require_permission(required_perm)
         .map_err(|e| ApiError::forbidden(e.to_string()))?;
     let bundle = state
         .home

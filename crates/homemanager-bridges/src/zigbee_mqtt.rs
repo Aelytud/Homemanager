@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,7 +12,7 @@ use tracing::{info, warn};
 
 use homemanager_core::config::ZigbeeMqttConfig;
 use homemanager_core::model::{
-    BridgeInfo, Device, DeviceStatus, Domain, Entity, EntityCommand, PairingRequest,
+    BridgeInfo, Device, DeviceStatus, Domain, Entity, EntityCommand, HistoryPoint, PairingRequest,
     PairingResponse, Protocol,
 };
 
@@ -24,6 +24,9 @@ pub struct ZigbeeMqttBridge {
     info: RwLock<BridgeInfo>,
     client: RwLock<Option<AsyncClient>>,
     entity_topics: RwLock<HashMap<String, String>>,
+    ha_state_topics: RwLock<HashMap<String, Vec<String>>>,
+    known_devices: RwLock<HashSet<String>>,
+    known_entities: RwLock<HashSet<String>>,
     device_names: RwLock<HashMap<String, String>>,
 }
 
@@ -50,39 +53,93 @@ impl ZigbeeMqttBridge {
                 detail: if cfg.enabled {
                     "Connecting to MQTT broker".to_string()
                 } else {
-                    "Disabled in config/homemanager.yaml".to_string()
+                    "Disabled in homemanager.yaml".to_string()
                 },
                 last_updated: now,
             }),
             cfg,
             client: RwLock::new(None),
             entity_topics: RwLock::new(HashMap::new()),
+            ha_state_topics: RwLock::new(HashMap::new()),
+            known_devices: RwLock::new(HashSet::new()),
+            known_entities: RwLock::new(HashSet::new()),
             device_names: RwLock::new(HashMap::new()),
         })
     }
 
     async fn update_status(&self, ctx: &BridgeContext, status: DeviceStatus, detail: String) {
+        let dev_count = self.known_devices.read().await.len();
+        let ent_count = self.known_entities.read().await.len();
         let mut info = self.info.write().await;
         info.status = status;
         info.detail = detail;
+        info.device_count = dev_count;
+        info.entity_count = ent_count;
         info.last_updated = Utc::now();
         ctx.registry.upsert_bridge(info.clone()).await;
     }
 
-    async fn run_mqtt(self: &Arc<Self>, ctx: &BridgeContext) -> Result<()> {
-        let mut opts = MqttOptions::new(
-            "homemanager-core",
-            &self.cfg.broker_host,
-            self.cfg.broker_port,
-        );
-        opts.set_keep_alive(Duration::from_secs(30));
-        if let (Some(u), Some(p)) = (&self.cfg.username, &self.cfg.password) {
-            opts.set_credentials(u, p);
+    async fn refresh_counts(&self, ctx: &BridgeContext) {
+        let dev_count = self.known_devices.read().await.len();
+        let ent_count = self.known_entities.read().await.len();
+        let mut info = self.info.write().await;
+        if info.device_count != dev_count || info.entity_count != ent_count {
+            info.device_count = dev_count;
+            info.entity_count = ent_count;
+            info.last_updated = Utc::now();
+            ctx.registry.upsert_bridge(info.clone()).await;
         }
+    }
 
-        let (client, mut eventloop) = AsyncClient::new(opts, 128);
-        *self.client.write().await = Some(client.clone());
+    async fn persist_device(&self, ctx: &BridgeContext, device: &Device) {
+        ctx.registry.upsert_device(device.clone()).await;
+        if let Err(err) = ctx.store.upsert_device(device).await {
+            warn!(bridge = %self.id, device = %device.id, error = %err, "failed to persist zigbee device");
+        }
+        self.known_devices.write().await.insert(device.id.clone());
+    }
 
+    async fn persist_entity(&self, ctx: &BridgeContext, entity: &Entity) {
+        ctx.registry.upsert_entity(entity.clone()).await;
+        if let Err(err) = ctx.store.upsert_entity(entity).await {
+            warn!(bridge = %self.id, entity = %entity.id, error = %err, "failed to persist zigbee entity");
+        }
+        self.known_entities.write().await.insert(entity.id.clone());
+    }
+
+    async fn record_state_update(
+        &self,
+        ctx: &BridgeContext,
+        entity_id: &str,
+        state: String,
+        numeric_value: Option<f64>,
+        attrs: Option<Value>,
+    ) {
+        if let Some(updated) = ctx
+            .registry
+            .update_entity_state(entity_id, state, numeric_value, attrs, &self.id)
+            .await
+        {
+            if let Err(err) = ctx.store.upsert_entity(&updated).await {
+                warn!(bridge = %self.id, entity = %updated.id, error = %err, "failed to update entity in store");
+            }
+            if let Err(err) = ctx
+                .store
+                .record_history(&HistoryPoint {
+                    recorded_at: updated.last_updated,
+                    entity_id: updated.id,
+                    state: updated.state,
+                    numeric_value: updated.numeric_value,
+                    attributes: updated.attributes,
+                })
+                .await
+            {
+                warn!(bridge = %self.id, entity = %entity_id, error = %err, "failed to record entity history");
+            }
+        }
+    }
+
+    async fn subscribe_topics(&self, client: &AsyncClient) -> Result<()> {
         let base = &self.cfg.base_topic;
         client
             .subscribe(format!("{base}/bridge/state"), QoS::AtLeastOnce)
@@ -100,19 +157,54 @@ impl ZigbeeMqttBridge {
         client
             .subscribe(format!("{ha}/+/+/+/config"), QoS::AtLeastOnce)
             .await?;
+        let extra_topics: Vec<String> = self.ha_state_topics.read().await.keys().cloned().collect();
+        for topic in extra_topics {
+            let _ = client.subscribe(topic, QoS::AtMostOnce).await;
+        }
+        Ok(())
+    }
 
-        self.update_status(
-            ctx,
-            DeviceStatus::Online,
-            "Subscribed to Zigbee2MQTT & HA Discovery".into(),
-        )
-        .await;
+    async fn run_mqtt(self: &Arc<Self>, ctx: &BridgeContext) -> Result<()> {
+        let mut opts = MqttOptions::new(
+            "homemanager-core",
+            &self.cfg.broker_host,
+            self.cfg.broker_port,
+        );
+        opts.set_keep_alive(Duration::from_secs(30));
+        if self.cfg.username.is_some() || self.cfg.password.is_some() {
+            opts.set_credentials(
+                self.cfg.username.as_deref().unwrap_or(""),
+                self.cfg.password.as_deref().unwrap_or(""),
+            );
+        }
+
+        let (client, mut eventloop) = AsyncClient::new(opts, 128);
+        *self.client.write().await = Some(client.clone());
 
         loop {
-            match eventloop.poll().await {
+            let next = tokio::select! {
+                () = ctx.shutdown.cancelled() => {
+                    *self.client.write().await = None;
+                    return Ok(());
+                }
+                ev = eventloop.poll() => ev,
+            };
+            match next {
+                Ok(Event::Incoming(Incoming::ConnAck(_))) => {
+                    if let Err(err) = self.subscribe_topics(&client).await {
+                        *self.client.write().await = None;
+                        return Err(err);
+                    }
+                    self.update_status(
+                        ctx,
+                        DeviceStatus::Online,
+                        "Connected & subscribed to Zigbee2MQTT + HA Discovery".into(),
+                    )
+                    .await;
+                }
                 Ok(Event::Incoming(Incoming::Publish(p))) => {
                     let payload = String::from_utf8_lossy(&p.payload);
-                    self.handle_publish(ctx, &p.topic, &payload).await;
+                    self.handle_publish(ctx, &p.topic, &payload, &client).await;
                 }
                 Ok(_) => {}
                 Err(err) => {
@@ -123,7 +215,13 @@ impl ZigbeeMqttBridge {
         }
     }
 
-    async fn handle_publish(&self, ctx: &BridgeContext, topic: &str, payload: &str) {
+    async fn handle_publish(
+        &self,
+        ctx: &BridgeContext,
+        topic: &str,
+        payload: &str,
+        client: &AsyncClient,
+    ) {
         let base = &self.cfg.base_topic;
         if topic == format!("{base}/bridge/state") {
             let state = serde_json::from_str::<Value>(payload)
@@ -145,6 +243,7 @@ impl ZigbeeMqttBridge {
                 for dev in devices {
                     self.ingest_z2m_device(ctx, &dev).await;
                 }
+                self.refresh_counts(ctx).await;
             }
             return;
         }
@@ -153,9 +252,15 @@ impl ZigbeeMqttBridge {
             && topic.ends_with("/config")
         {
             if let Ok(cfg) = serde_json::from_str::<Value>(payload) {
-                self.ingest_ha_discovery(ctx, topic, &cfg).await;
+                self.ingest_ha_discovery(ctx, topic, &cfg, client).await;
+                self.refresh_counts(ctx).await;
             }
             return;
+        }
+
+        let ha_targets = self.ha_state_topics.read().await.get(topic).cloned();
+        if let Some(ids) = ha_targets {
+            self.apply_ha_state(ctx, &ids, payload).await;
         }
 
         if let Some(friendly) = topic.strip_prefix(&format!("{base}/"))
@@ -195,10 +300,15 @@ impl ZigbeeMqttBridge {
             .to_string();
 
         let dev_id = format!("z2m_{}", ieee.trim_start_matches("0x"));
+        let existing_area = ctx
+            .registry
+            .get_device(&dev_id)
+            .await
+            .and_then(|d| d.area_id);
         let device = Device {
             id: dev_id.clone(),
             name: friendly.to_string(),
-            area_id: None,
+            area_id: existing_area.clone(),
             protocol: Protocol::Zigbee,
             bridge_id: self.id.clone(),
             manufacturer: vendor,
@@ -211,71 +321,177 @@ impl ZigbeeMqttBridge {
             last_seen: Utc::now(),
             metadata: json!({ "friendly_name": friendly }),
         };
-        ctx.registry.upsert_device(device.clone()).await;
-        let _ = ctx.store.upsert_device(&device).await;
+        self.persist_device(ctx, &device).await;
         self.device_names
             .write()
             .await
             .insert(friendly.to_string(), dev_id.clone());
 
-        for entity in parse_z2m_exposes(dev, &dev_id, &self.cfg.base_topic) {
-            let cmd_topic = format!("{}/{}/set", self.cfg.base_topic, friendly);
-            self.entity_topics
-                .write()
-                .await
-                .insert(entity.id.clone(), cmd_topic);
-            ctx.registry.upsert_entity(entity.clone()).await;
-            let _ = ctx.store.upsert_entity(&entity).await;
+        let cmd_topic = format!("{}/{}/set", self.cfg.base_topic, friendly);
+        for mut entity in parse_z2m_exposes(dev, &dev_id, &self.cfg.base_topic) {
+            if let Some(existing) = ctx.registry.get_entity(&entity.id).await {
+                if entity.area_id.is_none() {
+                    entity.area_id = existing.area_id;
+                }
+                if let Some(role) = existing.attributes.get("energy_role").cloned()
+                    && let Some(obj) = entity.attributes.as_object_mut()
+                {
+                    obj.insert("energy_role".to_string(), role);
+                }
+            } else if entity.area_id.is_none() {
+                entity.area_id.clone_from(&existing_area);
+            }
+            if !entity.capabilities.is_empty() {
+                self.entity_topics
+                    .write()
+                    .await
+                    .insert(entity.id.clone(), cmd_topic.clone());
+            }
+            self.persist_entity(ctx, &entity).await;
         }
     }
 
-    async fn ingest_ha_discovery(&self, ctx: &BridgeContext, topic: &str, cfg: &Value) {
+    async fn ingest_ha_discovery(
+        &self,
+        ctx: &BridgeContext,
+        topic: &str,
+        cfg: &Value,
+        client: &AsyncClient,
+    ) {
         if let Some((device, entity, cmd_topic)) = parse_ha_discovery(topic, cfg) {
-            ctx.registry.upsert_device(device.clone()).await;
-            let _ = ctx.store.upsert_device(&device).await;
+            self.persist_device(ctx, &device).await;
             if let Some(ct) = cmd_topic {
                 self.entity_topics
                     .write()
                     .await
                     .insert(entity.id.clone(), ct);
             }
-            ctx.registry.upsert_entity(entity.clone()).await;
-            let _ = ctx.store.upsert_entity(&entity).await;
+            if let Some(st) = cfg.get("state_topic").and_then(|v| v.as_str()) {
+                let mut map = self.ha_state_topics.write().await;
+                let entry = map.entry(st.to_string()).or_default();
+                if !entry.contains(&entity.id) {
+                    entry.push(entity.id.clone());
+                }
+                drop(map);
+                let _ = client.subscribe(st, QoS::AtMostOnce).await;
+            }
+            self.persist_entity(ctx, &entity).await;
+        }
+    }
+
+    async fn apply_ha_state(&self, ctx: &BridgeContext, entity_ids: &[String], payload: &str) {
+        let parsed_json = serde_json::from_str::<Value>(payload).ok();
+        let trimmed = payload.trim();
+        let num = trimmed.parse::<f64>().ok();
+        let norm_state = match trimmed {
+            "ON" | "on" | "TRUE" | "true" => "on".to_string(),
+            "OFF" | "off" | "FALSE" | "false" => "off".to_string(),
+            other => parsed_json
+                .as_ref()
+                .and_then(|v| v.get("state").and_then(|s| s.as_str()))
+                .map_or_else(|| other.to_string(), str::to_ascii_lowercase),
+        };
+        for id in entity_ids {
+            let val = num.or_else(|| {
+                parsed_json
+                    .as_ref()
+                    .and_then(|v| v.get("value").and_then(Value::as_f64))
+            });
+            self.record_state_update(ctx, id, norm_state.clone(), val, parsed_json.clone())
+                .await;
         }
     }
 
     async fn apply_z2m_state(&self, ctx: &BridgeContext, friendly: &str, state_obj: &Value) {
         let slug = slugify(friendly);
+        let lqi = state_obj
+            .get("linkquality")
+            .and_then(Value::as_i64)
+            .and_then(|v| i32::try_from(v).ok());
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let battery_pct = state_obj
+            .get("battery")
+            .and_then(Value::as_f64)
+            .map(|v| i32::from(v.clamp(0.0, 100.0).round() as u8));
+
+        if (lqi.is_some() || battery_pct.is_some())
+            && let Some(dev_id) = self.device_names.read().await.get(friendly).cloned()
+            && let Some(mut dev) = ctx.registry.get_device(&dev_id).await
+        {
+            if let Some(l) = lqi {
+                dev.lqi = Some(l);
+            }
+            if let Some(b) = battery_pct {
+                dev.battery_pct = Some(b);
+            }
+            dev.last_seen = Utc::now();
+            self.persist_device(ctx, &dev).await;
+        }
+
         if let Some(state_str) = state_obj.get("state").and_then(|v| v.as_str()) {
             let norm = state_str.to_lowercase();
-            for prefix in ["light", "switch"] {
+            let brightness_pct = state_obj
+                .get("brightness")
+                .and_then(Value::as_f64)
+                .map(|b| (b / 254.0 * 100.0).round());
+            for prefix in ["light", "switch", "cover", "lock", "climate"] {
                 let id = format!("{prefix}.{slug}");
-                let _ = ctx
-                    .registry
-                    .update_entity_state(&id, norm.clone(), None, Some(state_obj.clone()), &self.id)
-                    .await;
+                self.record_state_update(
+                    ctx,
+                    &id,
+                    norm.clone(),
+                    brightness_pct,
+                    Some(state_obj.clone()),
+                )
+                .await;
             }
+        }
+        if let Some(lock_state) = state_obj.get("lock_state").and_then(|v| v.as_str()) {
+            self.record_state_update(
+                ctx,
+                &format!("lock.{slug}"),
+                lock_state.to_lowercase(),
+                None,
+                Some(state_obj.clone()),
+            )
+            .await;
         }
         for (prop, unit) in [
             ("temperature", "°C"),
+            ("local_temperature", "°C"),
             ("humidity", "%"),
             ("power", "W"),
+            ("energy", "kWh"),
+            ("voltage", "V"),
+            ("current", "A"),
             ("co2", "ppm"),
             ("illuminance", "lx"),
             ("battery", "%"),
+            ("linkquality", "lqi"),
         ] {
             if let Some(v) = state_obj.get(prop).and_then(Value::as_f64) {
                 let id = format!("sensor.{slug}_{prop}");
-                let _ = ctx
-                    .registry
-                    .update_entity_state(
-                        &id,
-                        format!("{v}"),
-                        Some(v),
-                        Some(json!({ "unit": unit })),
-                        &self.id,
-                    )
-                    .await;
+                self.record_state_update(
+                    ctx,
+                    &id,
+                    format!("{v}"),
+                    Some(v),
+                    Some(json!({ "unit": unit })),
+                )
+                .await;
+            }
+        }
+        for prop in ["occupancy", "contact", "water_leak", "smoke", "tamper"] {
+            if let Some(b) = state_obj.get(prop).and_then(Value::as_bool) {
+                let id = format!("binary_sensor.{slug}_{prop}");
+                self.record_state_update(
+                    ctx,
+                    &id,
+                    if b { "on" } else { "off" }.to_string(),
+                    Some(if b { 1.0 } else { 0.0 }),
+                    None,
+                )
+                .await;
             }
         }
     }
@@ -296,6 +512,7 @@ pub fn slugify(input: &str) -> String {
 
 pub fn parse_z2m_exposes(dev: &Value, dev_id: &str, _base_topic: &str) -> Vec<Entity> {
     let mut out = Vec::new();
+    let mut seen = HashSet::new();
     let now = Utc::now();
     let friendly = dev
         .get("friendly_name")
@@ -310,39 +527,76 @@ pub fn parse_z2m_exposes(dev: &Value, dev_id: &str, _base_topic: &str) -> Vec<En
     };
 
     for exp in exposes {
-        let kind = exp.get("type").and_then(|v| v.as_str()).unwrap_or("");
-        match kind {
-            "light" | "switch" => {
-                let domain = if kind == "light" {
-                    Domain::Light
-                } else {
-                    Domain::Switch
-                };
+        collect_z2m_expose(exp, &slug, friendly, dev_id, now, &mut seen, &mut out);
+    }
+    out
+}
+
+fn collect_z2m_expose(
+    exp: &Value,
+    slug: &str,
+    friendly: &str,
+    dev_id: &str,
+    now: chrono::DateTime<Utc>,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<Entity>,
+) {
+    let kind = exp.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    match kind {
+        "light" | "switch" | "cover" | "lock" | "climate" => {
+            let (domain, default_state, caps) = match kind {
+                "light" => {
+                    let mut c = vec!["on_off".to_string()];
+                    if let Some(features) = exp.get("features").and_then(|v| v.as_array()) {
+                        for f in features {
+                            match f.get("property").and_then(|p| p.as_str()) {
+                                Some("brightness") => c.push("brightness".to_string()),
+                                Some("color_temp") => c.push("color_temp".to_string()),
+                                _ => {}
+                            }
+                        }
+                    }
+                    (Domain::Light, "off", c)
+                }
+                "switch" => (Domain::Switch, "off", vec!["on_off".to_string()]),
+                "cover" => (
+                    Domain::Cover,
+                    "closed",
+                    vec!["open_close".to_string(), "position".to_string()],
+                ),
+                "lock" => (Domain::Lock, "locked", vec!["lock".to_string()]),
+                _ => (Domain::Climate, "auto", vec!["setpoint".to_string()]),
+            };
+            let id = format!("{kind}.{slug}");
+            if seen.insert(id.clone()) {
                 out.push(Entity {
-                    id: format!("{kind}.{slug}"),
+                    id,
                     device_id: dev_id.to_string(),
                     area_id: None,
                     bridge_id: "zigbee_mqtt".to_string(),
                     protocol: Protocol::Zigbee,
                     name: friendly.to_string(),
                     domain,
-                    state: "off".to_string(),
+                    state: default_state.to_string(),
                     numeric_value: None,
                     unit: None,
                     attributes: json!({ "friendly_name": friendly }),
-                    capabilities: vec!["on_off".to_string()],
+                    capabilities: caps,
                     last_changed: now,
                     last_updated: now,
                 });
             }
-            "numeric" => {
-                let prop = exp
-                    .get("property")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("value");
-                let unit = exp.get("unit").and_then(|v| v.as_str()).map(String::from);
+        }
+        "numeric" => {
+            let prop = exp
+                .get("property")
+                .and_then(|v| v.as_str())
+                .unwrap_or("value");
+            let unit = exp.get("unit").and_then(|v| v.as_str()).map(String::from);
+            let id = format!("sensor.{slug}_{prop}");
+            if seen.insert(id.clone()) {
                 out.push(Entity {
-                    id: format!("sensor.{slug}_{prop}"),
+                    id,
                     device_id: dev_id.to_string(),
                     area_id: None,
                     bridge_id: "zigbee_mqtt".to_string(),
@@ -350,7 +604,7 @@ pub fn parse_z2m_exposes(dev: &Value, dev_id: &str, _base_topic: &str) -> Vec<En
                     name: format!("{friendly} {prop}"),
                     domain: Domain::Sensor,
                     state: "0".to_string(),
-                    numeric_value: Some(0.0),
+                    numeric_value: None,
                     unit,
                     attributes: json!({ "property": prop }),
                     capabilities: vec![],
@@ -358,13 +612,16 @@ pub fn parse_z2m_exposes(dev: &Value, dev_id: &str, _base_topic: &str) -> Vec<En
                     last_updated: now,
                 });
             }
-            "binary" => {
-                let prop = exp
-                    .get("property")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("binary");
+        }
+        "binary" => {
+            let prop = exp
+                .get("property")
+                .and_then(|v| v.as_str())
+                .unwrap_or("binary");
+            let id = format!("binary_sensor.{slug}_{prop}");
+            if seen.insert(id.clone()) {
                 out.push(Entity {
-                    id: format!("binary_sensor.{slug}_{prop}"),
+                    id,
                     device_id: dev_id.to_string(),
                     area_id: None,
                     bridge_id: "zigbee_mqtt".to_string(),
@@ -380,10 +637,17 @@ pub fn parse_z2m_exposes(dev: &Value, dev_id: &str, _base_topic: &str) -> Vec<En
                     last_updated: now,
                 });
             }
-            _ => {}
+        }
+        _ => {}
+    }
+
+    if kind != "light"
+        && let Some(features) = exp.get("features").and_then(|v| v.as_array())
+    {
+        for sub in features {
+            collect_z2m_expose(sub, slug, friendly, dev_id, now, seen, out);
         }
     }
-    out
 }
 
 pub fn parse_ha_discovery(topic: &str, cfg: &Value) -> Option<(Device, Entity, Option<String>)> {
@@ -499,9 +763,14 @@ impl ProtocolBridge for ZigbeeMqttBridge {
         if !self.cfg.enabled {
             return;
         }
-        loop {
+        while !ctx.shutdown.is_cancelled() {
             match self.run_mqtt(&ctx).await {
-                Ok(()) => info!("MQTT loop ended, reconnecting"),
+                Ok(()) => {
+                    if ctx.shutdown.is_cancelled() {
+                        break;
+                    }
+                    info!("MQTT loop ended, reconnecting");
+                }
                 Err(err) => {
                     warn!(error = %err, "MQTT broker unavailable");
                     self.update_status(
@@ -512,7 +781,10 @@ impl ProtocolBridge for ZigbeeMqttBridge {
                     .await;
                 }
             }
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            tokio::select! {
+                () = ctx.shutdown.cancelled() => break,
+                () = tokio::time::sleep(Duration::from_secs(5)) => {}
+            }
         }
     }
 
@@ -535,6 +807,11 @@ impl ProtocolBridge for ZigbeeMqttBridge {
             "turn_on" => json!({ "state": "ON" }),
             "turn_off" => json!({ "state": "OFF" }),
             "toggle" => json!({ "state": "TOGGLE" }),
+            "lock" => json!({ "state": "LOCK" }),
+            "unlock" => json!({ "state": "UNLOCK" }),
+            "open" => json!({ "state": "OPEN" }),
+            "close" => json!({ "state": "CLOSE" }),
+            "stop" => json!({ "state": "STOP" }),
             "set_brightness" => {
                 let pct = cmd
                     .params
@@ -552,15 +829,12 @@ impl ProtocolBridge for ZigbeeMqttBridge {
     }
 
     async fn start_pairing(&self, req: PairingRequest) -> Result<PairingResponse> {
-        let client = self
-            .client
-            .read()
-            .await
-            .clone()
-            .ok_or_else(|| anyhow!("Zigbee2MQTT is offline — enable zigbee_mqtt in homemanager.yaml and start Mosquitto + Zigbee2MQTT"))?;
+        let client = self.client.read().await.clone().ok_or_else(|| {
+            anyhow!("Zigbee2MQTT is offline — enable zigbee_mqtt and start Mosquitto + Zigbee2MQTT")
+        })?;
         let duration = req.duration_sec.unwrap_or(120);
         let topic = format!("{}/bridge/request/permit_join", self.cfg.base_topic);
-        let body = json!({ "value": true, "time": duration });
+        let body = json!({ "time": duration });
         client
             .publish(topic, QoS::AtLeastOnce, false, body.to_string())
             .await?;

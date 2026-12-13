@@ -7,6 +7,8 @@ pub mod model;
 pub mod rbac;
 pub mod registry;
 
+pub use kronos_http::CancellationToken;
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -165,8 +167,9 @@ automations:
         let exec = Arc::new(MockExecutor {
             registry: Arc::clone(&registry),
         });
+        let shutdown = crate::CancellationToken::new();
         let engine = AutomationEngine::new(Arc::clone(&registry), exec);
-        engine.spawn();
+        engine.spawn(shutdown.clone());
 
         registry
             .update_entity_state("binary_sensor.motion", "on".into(), Some(1.0), None, "sim")
@@ -178,6 +181,99 @@ automations:
         let runs = registry.list_automation_runs(5).await;
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].automation_id, "auto_motion");
+        shutdown.cancel();
+    }
+
+    #[tokio::test]
+    async fn numeric_trigger_fires_only_on_threshold_crossing_and_validates_semantics() {
+        let invalid_empty_actions = r"
+automations:
+  - id: bad_auto
+    name: Missing Actions
+    triggers:
+      - type: time
+        at: '08:00'
+    actions: []
+";
+        assert!(HomeStore::validate_yaml("automations", invalid_empty_actions).is_err());
+
+        let invalid_time = r"
+automations:
+  - id: bad_time
+    name: Bad Time
+    triggers:
+      - type: time
+        at: '25:99'
+    actions:
+      - type: log
+        level: info
+        message: hi
+";
+        assert!(HomeStore::validate_yaml("automations", invalid_time).is_err());
+
+        let bus = EventBus::new(64);
+        let bundle = HomeBundle {
+            areas: vec![],
+            automations: vec![AutomationDef {
+                id: "high_power".into(),
+                name: "High power".into(),
+                description: String::new(),
+                enabled: true,
+                triggers: vec![TriggerDef::NumericState {
+                    entity_id: "sensor.power".into(),
+                    above: Some(100.0),
+                    below: None,
+                }],
+                conditions: vec![],
+                actions: vec![ActionDef::Log {
+                    level: "warn".into(),
+                    message: "crossed 100W".into(),
+                }],
+            }],
+            scenes: vec![],
+        };
+        let registry = StateRegistry::new(bus, bundle);
+        let now = Utc::now();
+        registry
+            .upsert_entity(Entity {
+                id: "sensor.power".into(),
+                device_id: "d1".into(),
+                area_id: None,
+                bridge_id: "test".into(),
+                protocol: Protocol::Virtual,
+                name: "Power".into(),
+                domain: Domain::Sensor,
+                state: "50".into(),
+                numeric_value: Some(50.0),
+                unit: Some("W".into()),
+                attributes: json!({}),
+                capabilities: vec![],
+                last_changed: now,
+                last_updated: now,
+            })
+            .await;
+
+        let exec = Arc::new(MockExecutor {
+            registry: Arc::clone(&registry),
+        });
+        let shutdown = crate::CancellationToken::new();
+        let engine = AutomationEngine::new(Arc::clone(&registry), exec);
+        engine.spawn(shutdown.clone());
+
+        // Cross above 100 -> fires once
+        registry
+            .update_entity_state("sensor.power", "150".into(), Some(150.0), None, "test")
+            .await;
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        assert_eq!(registry.list_automation_runs(10).await.len(), 1);
+
+        // Stay above 100 on next tick -> must NOT re-fire
+        registry
+            .update_entity_state("sensor.power", "180".into(), Some(180.0), None, "test")
+            .await;
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        assert_eq!(registry.list_automation_runs(10).await.len(), 1);
+        shutdown.cancel();
     }
 
     #[test]

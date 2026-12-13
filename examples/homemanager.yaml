@@ -36,5 +36,3 @@ bridges:
         name: Rack power meter
         area_id: utility_rack
         host: 10.10.20.51
-  simulator:
-    enabled: false

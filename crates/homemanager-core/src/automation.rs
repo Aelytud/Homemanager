@@ -1,19 +1,24 @@
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
 use async_trait::async_trait;
-use chrono::{NaiveTime, Utc};
-use serde_json::json;
+use chrono::{DateTime, FixedOffset, NaiveDate, NaiveTime, Offset as _, Timelike, Utc};
+use serde_json::{Value, json};
 use tokio::sync::RwLock;
 use tracing::warn;
 use uuid::Uuid;
 
+use crate::CancellationToken;
 use crate::model::{
     ActionDef, AutomationDef, AutomationRun, ConditionDef, Entity, EntityCommand, HomemanagerEvent,
     TriggerDef,
 };
 use crate::registry::StateRegistry;
+
+const EVENT_COOLDOWN_SECS: i64 = 2;
+const MAX_DELAY_SECS: u64 = 86_400;
 
 #[async_trait]
 pub trait CommandExecutor: Send + Sync {
@@ -25,15 +30,35 @@ pub type RunHook = Arc<dyn Fn(AutomationRun) + Send + Sync>;
 pub struct AutomationEngine {
     registry: Arc<StateRegistry>,
     executor: Arc<dyn CommandExecutor>,
+    utc_offset: FixedOffset,
     on_run: RwLock<Option<RunHook>>,
+    last_numeric: RwLock<HashMap<String, f64>>,
+    last_fired: RwLock<HashMap<String, DateTime<Utc>>>,
+    in_flight: RwLock<HashSet<String>>,
+    last_time_minute: RwLock<HashMap<String, (NaiveDate, u32)>>,
 }
 
 impl AutomationEngine {
     pub fn new(registry: Arc<StateRegistry>, executor: Arc<dyn CommandExecutor>) -> Arc<Self> {
+        let utc = FixedOffset::east_opt(0)
+            .unwrap_or_else(|| FixedOffset::west_opt(0).unwrap_or(Utc.fix()));
+        Self::with_utc_offset(registry, executor, utc)
+    }
+
+    pub fn with_utc_offset(
+        registry: Arc<StateRegistry>,
+        executor: Arc<dyn CommandExecutor>,
+        utc_offset: FixedOffset,
+    ) -> Arc<Self> {
         Arc::new(Self {
             registry,
             executor,
+            utc_offset,
             on_run: RwLock::new(None),
+            last_numeric: RwLock::new(HashMap::new()),
+            last_fired: RwLock::new(HashMap::new()),
+            in_flight: RwLock::new(HashSet::new()),
+            last_time_minute: RwLock::new(HashMap::new()),
         })
     }
 
@@ -41,16 +66,19 @@ impl AutomationEngine {
         *self.on_run.write().await = Some(hook);
     }
 
-    pub fn spawn(self: &Arc<Self>) {
+    pub fn spawn(self: &Arc<Self>, shutdown: CancellationToken) {
         let engine = Arc::clone(self);
+        let event_shutdown = shutdown.clone();
         let mut rx = engine.registry.bus().subscribe();
         tokio::spawn(async move {
             loop {
-                match rx.recv().await {
+                let recv = tokio::select! {
+                    () = event_shutdown.cancelled() => break,
+                    res = rx.recv() => res,
+                };
+                match recv {
                     Ok(event) => {
-                        if let Err(err) = engine.handle_event(&event).await {
-                            warn!(error = %err, "automation evaluation error");
-                        }
+                        engine.dispatch_event(&event, &event_shutdown).await;
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                         warn!(skipped = n, "automation engine lagged on event bus");
@@ -59,19 +87,172 @@ impl AutomationEngine {
                 }
             }
         });
+
+        let sched = Arc::clone(self);
+        let sched_shutdown = shutdown;
+        tokio::spawn(async move {
+            sched.run_time_scheduler(sched_shutdown).await;
+        });
     }
 
-    pub async fn handle_event(&self, event: &HomemanagerEvent) -> Result<()> {
+    async fn run_time_scheduler(self: &Arc<Self>, shutdown: CancellationToken) {
+        let mut tick = tokio::time::interval(Duration::from_secs(15));
+        loop {
+            tokio::select! {
+                () = shutdown.cancelled() => break,
+                _ = tick.tick() => {}
+            }
+            self.evaluate_time_triggers(&shutdown).await;
+        }
+    }
+
+    /// Evaluates `TriggerDef::Time` automations against the current local minute.
+    pub async fn evaluate_time_triggers(self: &Arc<Self>, shutdown: &CancellationToken) {
+        let local_now = Utc::now() + self.utc_offset;
+        let date = local_now.date_naive();
+        let minute_of_day = local_now.hour() * 60 + local_now.minute();
+        let hhmm = format!("{:02}:{:02}", local_now.hour(), local_now.minute());
+
         let automations = self.registry.list_automations().await;
         for auto in automations {
             if !auto.enabled {
                 continue;
             }
-            if let Some(source) = Self::matches_any_trigger(&auto, event)
-                && self.check_conditions(&auto.conditions).await
-            {
-                self.execute_automation(&auto, &source).await?;
+            let matches = auto
+                .triggers
+                .iter()
+                .any(|t| matches!(t, TriggerDef::Time { at } if at.trim() == hhmm));
+            if !matches {
+                continue;
             }
+            {
+                let mut seen = self.last_time_minute.write().await;
+                if seen.get(&auto.id) == Some(&(date, minute_of_day)) {
+                    continue;
+                }
+                seen.insert(auto.id.clone(), (date, minute_of_day));
+            }
+            if !self.check_conditions(&auto.conditions).await {
+                continue;
+            }
+            let eng = Arc::clone(self);
+            let sd = shutdown.clone();
+            let src = format!("time:{hhmm}");
+            tokio::spawn(async move {
+                if let Err(err) = eng
+                    .execute_automation_with_shutdown(&auto, &src, Some(&sd))
+                    .await
+                {
+                    warn!(automation = %auto.id, error = %err, "scheduled automation failed");
+                }
+            });
+        }
+    }
+
+    async fn dispatch_event(
+        self: &Arc<Self>,
+        event: &HomemanagerEvent,
+        shutdown: &CancellationToken,
+    ) {
+        let prev_numeric = if let HomemanagerEvent::StateChanged { entity, .. } = event {
+            self.last_numeric.read().await.get(&entity.id).copied()
+        } else {
+            None
+        };
+
+        let automations = self.registry.list_automations().await;
+        for auto in automations {
+            if !auto.enabled {
+                continue;
+            }
+            let Some(source) = Self::matches_any_trigger(&auto, event, prev_numeric) else {
+                continue;
+            };
+            if !self.check_conditions(&auto.conditions).await {
+                continue;
+            }
+            if !self.try_acquire_run_slot(&auto.id).await {
+                continue;
+            }
+            let eng = Arc::clone(self);
+            let sd = shutdown.clone();
+            tokio::spawn(async move {
+                let res = eng
+                    .execute_automation_with_shutdown(&auto, &source, Some(&sd))
+                    .await;
+                eng.release_run_slot(&auto.id).await;
+                if let Err(err) = res {
+                    warn!(automation = %auto.id, error = %err, "automation execution failed");
+                }
+            });
+        }
+
+        if let HomemanagerEvent::StateChanged { entity, .. } = event
+            && let Some(val) = entity.numeric_value
+        {
+            self.last_numeric
+                .write()
+                .await
+                .insert(entity.id.clone(), val);
+        }
+    }
+
+    async fn try_acquire_run_slot(&self, id: &str) -> bool {
+        let now = Utc::now();
+        {
+            let guard = self.in_flight.read().await;
+            if guard.contains(id) {
+                return false;
+            }
+        }
+        {
+            let fired = self.last_fired.read().await;
+            if let Some(last) = fired.get(id)
+                && (now - *last).num_seconds() < EVENT_COOLDOWN_SECS
+            {
+                return false;
+            }
+        }
+        self.in_flight.write().await.insert(id.to_string());
+        self.last_fired.write().await.insert(id.to_string(), now);
+        true
+    }
+
+    async fn release_run_slot(&self, id: &str) {
+        self.in_flight.write().await.remove(id);
+    }
+
+    pub async fn handle_event(&self, event: &HomemanagerEvent) -> Result<()> {
+        let prev_numeric = if let HomemanagerEvent::StateChanged { entity, .. } = event {
+            self.last_numeric.read().await.get(&entity.id).copied()
+        } else {
+            None
+        };
+        let automations = self.registry.list_automations().await;
+        for auto in automations {
+            if !auto.enabled {
+                continue;
+            }
+            if let Some(source) = Self::matches_any_trigger(&auto, event, prev_numeric)
+                && self.check_conditions(&auto.conditions).await
+                && self.try_acquire_run_slot(&auto.id).await
+            {
+                let res = self
+                    .execute_automation_with_shutdown(&auto, &source, None)
+                    .await;
+                self.release_run_slot(&auto.id).await;
+                if let Err(err) = res {
+                    warn!(automation = %auto.id, error = %err, "automation execution error");
+                }
+            }
+        }
+        if let HomemanagerEvent::StateChanged { entity, .. } = event
+            && let Some(val) = entity.numeric_value
+        {
+            self.last_numeric
+                .write()
+                .await
+                .insert(entity.id.clone(), val);
         }
         Ok(())
     }
@@ -120,7 +301,11 @@ impl AutomationEngine {
         Ok(())
     }
 
-    fn matches_any_trigger(auto: &AutomationDef, event: &HomemanagerEvent) -> Option<String> {
+    fn matches_any_trigger(
+        auto: &AutomationDef,
+        event: &HomemanagerEvent,
+        prev_numeric: Option<f64>,
+    ) -> Option<String> {
         for trigger in &auto.triggers {
             match (trigger, event) {
                 (
@@ -153,11 +338,15 @@ impl AutomationEngine {
                     HomemanagerEvent::StateChanged { entity, .. },
                 ) => {
                     if entity.id == *entity_id
+                        && (above.is_some() || below.is_some())
                         && let Some(val) = entity.numeric_value
                     {
-                        let above_ok = above.is_none_or(|a| val > a);
-                        let below_ok = below.is_none_or(|b| val < b);
-                        if (above.is_some() || below.is_some()) && above_ok && below_ok {
+                        let matches_now =
+                            above.is_none_or(|a| val > a) && below.is_none_or(|b| val < b);
+                        let matched_prev = prev_numeric.is_some_and(|p| {
+                            above.is_none_or(|a| p > a) && below.is_none_or(|b| p < b)
+                        });
+                        if matches_now && !matched_prev {
                             return Some(format!("numeric:{entity_id}={val}"));
                         }
                     }
@@ -167,11 +356,20 @@ impl AutomationEngine {
                         event_type,
                         match_fields,
                     },
-                    HomemanagerEvent::SceneActivated { scene_id, .. },
-                ) if event_type == "scene_activated" => {
-                    let expected = match_fields.get("scene_id").and_then(|v| v.as_str());
-                    if expected.is_none_or(|s| s == scene_id) {
-                        return Some(format!("event:scene_activated:{scene_id}"));
+                    other_event,
+                ) => {
+                    if let Ok(Value::Object(map)) = serde_json::to_value(other_event)
+                        && map.get("type").and_then(Value::as_str) == Some(event_type.as_str())
+                    {
+                        let all_match = match_fields.as_object().is_none_or(|fields| {
+                            fields.iter().all(|(k, expected)| {
+                                let camel = snake_to_camel(k);
+                                map.get(k).or_else(|| map.get(&camel)) == Some(expected)
+                            })
+                        });
+                        if all_match {
+                            return Some(format!("event:{event_type}"));
+                        }
                     }
                 }
                 _ => {}
@@ -213,7 +411,7 @@ impl AutomationEngine {
                     let Ok(before_t) = NaiveTime::parse_from_str(before, "%H:%M") else {
                         return false;
                     };
-                    let now_t = Utc::now().time();
+                    let now_t = (Utc::now() + self.utc_offset).time();
                     let in_range = if after_t <= before_t {
                         now_t >= after_t && now_t <= before_t
                     } else {
@@ -232,6 +430,16 @@ impl AutomationEngine {
         &self,
         auto: &AutomationDef,
         trigger_source: &str,
+    ) -> Result<AutomationRun> {
+        self.execute_automation_with_shutdown(auto, trigger_source, None)
+            .await
+    }
+
+    async fn execute_automation_with_shutdown(
+        &self,
+        auto: &AutomationDef,
+        trigger_source: &str,
+        shutdown: Option<&CancellationToken>,
     ) -> Result<AutomationRun> {
         let mut executed_steps = Vec::new();
         let mut status = "ok".to_string();
@@ -264,7 +472,19 @@ impl AutomationEngine {
                     }
                 }
                 ActionDef::Delay { seconds } => {
-                    tokio::time::sleep(Duration::from_secs((*seconds).min(30))).await;
+                    let dur = Duration::from_secs((*seconds).min(MAX_DELAY_SECS));
+                    if let Some(tok) = shutdown {
+                        tokio::select! {
+                            () = tok.cancelled() => {
+                                status = "cancelled".to_string();
+                                executed_steps.push("cancelled".to_string());
+                                break;
+                            }
+                            () = tokio::time::sleep(dur) => {}
+                        }
+                    } else {
+                        tokio::time::sleep(dur).await;
+                    }
                     executed_steps.push(format!("delay:{seconds}s"));
                 }
                 ActionDef::Log { level, message } => {
@@ -294,4 +514,20 @@ impl AutomationEngine {
         }
         Ok(run)
     }
+}
+
+fn snake_to_camel(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut cap = false;
+    for ch in s.chars() {
+        if ch == '_' {
+            cap = true;
+        } else if cap {
+            out.push(ch.to_ascii_uppercase());
+            cap = false;
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }

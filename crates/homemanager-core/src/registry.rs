@@ -2,27 +2,32 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use tokio::sync::RwLock;
 
 use crate::bus::EventBus;
 use crate::home::HomeBundle;
 use crate::model::{
-    Area, AutomationDef, AutomationRun, BridgeInfo, Device, Entity, HomemanagerEvent, LogEntry,
-    SceneDef, TimelineItem, TopologyGraph,
+    Area, AutomationDef, AutomationRun, BridgeInfo, Device, DeviceStatus, Entity, HomemanagerEvent,
+    LogEntry, Protocol, SceneDef, TimelineItem, TopologyGraph,
 };
 
 const MAX_LOGS: usize = 500;
 const MAX_TIMELINE: usize = 50;
+const MAX_BRIDGE_TRANSITIONS: usize = 100;
+
+pub type BridgeTransition = (DateTime<Utc>, DeviceStatus, String);
 
 pub struct StateRegistry {
     bus: EventBus,
+    started_at: DateTime<Utc>,
     log_seq: AtomicU64,
     areas: RwLock<BTreeMap<String, Area>>,
     devices: RwLock<BTreeMap<String, Device>>,
     entities: RwLock<BTreeMap<String, Entity>>,
     bridges: RwLock<BTreeMap<String, BridgeInfo>>,
+    bridge_transitions: RwLock<BTreeMap<String, VecDeque<BridgeTransition>>>,
     bridge_topologies: RwLock<BTreeMap<String, TopologyGraph>>,
     automations: RwLock<Vec<AutomationDef>>,
     scenes: RwLock<Vec<SceneDef>>,
@@ -40,11 +45,13 @@ impl StateRegistry {
 
         Arc::new(Self {
             bus,
+            started_at: Utc::now(),
             log_seq: AtomicU64::new(1),
             areas: RwLock::new(areas),
             devices: RwLock::new(BTreeMap::new()),
             entities: RwLock::new(BTreeMap::new()),
             bridges: RwLock::new(BTreeMap::new()),
+            bridge_transitions: RwLock::new(BTreeMap::new()),
             bridge_topologies: RwLock::new(BTreeMap::new()),
             automations: RwLock::new(bundle.automations),
             scenes: RwLock::new(bundle.scenes),
@@ -82,6 +89,12 @@ impl StateRegistry {
         self.bus.publish(HomemanagerEvent::DeviceUpdated { device });
     }
 
+    pub async fn remove_device(&self, id: &str) -> bool {
+        let existed = self.devices.write().await.remove(id).is_some();
+        self.entities.write().await.retain(|_, e| e.device_id != id);
+        existed
+    }
+
     pub async fn list_devices(&self) -> Vec<Device> {
         self.devices.read().await.values().cloned().collect()
     }
@@ -90,23 +103,44 @@ impl StateRegistry {
         self.devices.read().await.get(id).cloned()
     }
 
+    pub async fn hydrate_from_store(&self, devices: Vec<Device>, entities: Vec<Entity>) {
+        let mut dev_map = self.devices.write().await;
+        for mut dev in devices {
+            if !dev.bridge_id.is_empty() || dev.protocol != Protocol::Virtual {
+                dev.status = DeviceStatus::Offline;
+            }
+            dev_map.entry(dev.id.clone()).or_insert(dev);
+        }
+        drop(dev_map);
+
+        let mut ent_map = self.entities.write().await;
+        for ent in entities {
+            ent_map.entry(ent.id.clone()).or_insert(ent);
+        }
+    }
+
     pub async fn upsert_entity(&self, entity: Entity) {
-        let prev = self
-            .entities
-            .read()
-            .await
-            .get(&entity.id)
-            .map(|e| e.state.clone());
-        self.entities
-            .write()
-            .await
-            .insert(entity.id.clone(), entity.clone());
-        if prev.as_deref() != Some(entity.state.as_str()) {
+        let (changed, prev_state) = {
+            let mut map = self.entities.write().await;
+            let prev = map
+                .get(&entity.id)
+                .map(|e| (e.state.clone(), e.numeric_value));
+            let changed = prev
+                .as_ref()
+                .is_none_or(|(s, n)| s != &entity.state || *n != entity.numeric_value);
+            map.insert(entity.id.clone(), entity.clone());
+            (changed, prev.map(|(s, _)| s))
+        };
+        if changed {
             self.bus.publish(HomemanagerEvent::StateChanged {
                 entity,
-                previous_state: prev,
+                previous_state: prev_state,
             });
         }
+    }
+
+    pub async fn remove_entity(&self, id: &str) -> bool {
+        self.entities.write().await.remove(id).is_some()
     }
 
     pub async fn update_entity_state(
@@ -118,16 +152,18 @@ impl StateRegistry {
         source: &str,
     ) -> Option<Entity> {
         let now = Utc::now();
-        let (updated, prev_state) = {
+        let has_attr_patch = attributes_patch.is_some();
+        let (updated, prev_state, state_or_value_changed) = {
             let mut entities = self.entities.write().await;
             let entry = entities.get_mut(entity_id)?;
             let prev = entry.state.clone();
+            let prev_num = entry.numeric_value;
             if prev != state {
                 entry.last_changed = now;
             }
             entry.state.clone_from(&state);
-            if numeric_value.is_some() {
-                entry.numeric_value = numeric_value;
+            if let Some(num) = numeric_value {
+                entry.numeric_value = Some(num);
             }
             if let Some(Value::Object(patch)) = attributes_patch {
                 if let Value::Object(ref mut existing) = entry.attributes {
@@ -139,7 +175,8 @@ impl StateRegistry {
                 }
             }
             entry.last_updated = now;
-            (entry.clone(), prev)
+            let changed = prev != entry.state || prev_num != entry.numeric_value;
+            (entry.clone(), prev, changed)
         };
 
         if prev_state != updated.state {
@@ -161,10 +198,12 @@ impl StateRegistry {
             .await;
         }
 
-        self.bus.publish(HomemanagerEvent::StateChanged {
-            entity: updated.clone(),
-            previous_state: Some(prev_state),
-        });
+        if state_or_value_changed || has_attr_patch {
+            self.bus.publish(HomemanagerEvent::StateChanged {
+                entity: updated.clone(),
+                previous_state: Some(prev_state),
+            });
+        }
         Some(updated)
     }
 
@@ -181,7 +220,31 @@ impl StateRegistry {
             .write()
             .await
             .insert(bridge.id.clone(), bridge.clone());
+        {
+            let mut map = self.bridge_transitions.write().await;
+            let entry = map.entry(bridge.id.clone()).or_default();
+            let same_status = entry.back().is_some_and(|(_, st, _)| *st == bridge.status);
+            if !same_status {
+                if entry.len() >= MAX_BRIDGE_TRANSITIONS {
+                    entry.pop_front();
+                }
+                entry.push_back((bridge.last_updated, bridge.status, bridge.detail.clone()));
+            }
+        }
         self.bus.publish(HomemanagerEvent::BridgeStatus { bridge });
+    }
+
+    pub async fn bridge_uptime_stats(
+        &self,
+        bridge_id: &str,
+    ) -> (DateTime<Utc>, Vec<BridgeTransition>) {
+        let list = self
+            .bridge_transitions
+            .read()
+            .await
+            .get(bridge_id)
+            .map_or_default(|q| q.iter().cloned().collect());
+        (self.started_at, list)
     }
 
     pub async fn list_bridges(&self) -> Vec<BridgeInfo> {

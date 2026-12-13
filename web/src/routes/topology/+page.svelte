@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    Badge,
     Inspector,
     PageHeader,
     Status,
@@ -7,7 +8,7 @@
     TopologyNode
   } from '@aelytud/kronos-ui';
   import { getTopology } from '$lib/state/home.svelte.js';
-  import { toTopoLink, toTopoNodeKind } from '$lib/types/homemanager.js';
+  import { protocolTone, toTopoLink, toTopoNodeKind } from '$lib/types/homemanager.js';
 
   let selectedNodeId = $state<string | null>(null);
 
@@ -43,7 +44,7 @@
         { value: topology.zones.length, label: 'fabrics' }
       ]}
     />
-    <div style="padding: 0 24px 24px">
+    <div class="h-topo-wrap">
       <Topology
         links={topoLinks}
         zones={topology.zones}
@@ -90,7 +91,7 @@
         </div>
         <dl class="u-kv">
           <dt>Protocol</dt>
-          <dd class="is-mono">{selectedNode.protocol}</dd>
+          <dd><Badge tone={protocolTone(selectedNode.protocol)} dot>{selectedNode.protocol}</Badge></dd>
           <dt>Facts</dt>
           <dd>{selectedNode.facts}</dd>
         </dl>

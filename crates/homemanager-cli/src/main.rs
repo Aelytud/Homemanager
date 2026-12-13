@@ -131,9 +131,30 @@ async fn serve(source: Source) -> anyhow::Result<()> {
 
     let bus = EventBus::new(1024);
     let registry = StateRegistry::new(bus.clone(), bundle);
-    let bridges =
-        BridgeManager::from_config(&cfg.bridges, Arc::clone(&registry), Arc::clone(&store));
-    let automation = AutomationEngine::new(Arc::clone(&registry), bridges.clone());
+    match (store.list_devices().await, store.list_entities().await) {
+        (Ok(devs), Ok(ents)) if !devs.is_empty() || !ents.is_empty() => {
+            info!(
+                devices = devs.len(),
+                entities = ents.len(),
+                "hydrated registry from persisted store"
+            );
+            registry.hydrate_from_store(devs, ents).await;
+        }
+        (Err(err), _) | (_, Err(err)) => {
+            warn!(error = %err, "failed to hydrate registry from store");
+        }
+        _ => {}
+    }
+
+    let utc_offset = cfg.instance.utc_offset()?;
+    let bridges = BridgeManager::from_config_and_store(
+        &cfg.bridges,
+        Arc::clone(&registry),
+        Arc::clone(&store),
+    )
+    .await;
+    let automation =
+        AutomationEngine::with_utc_offset(Arc::clone(&registry), bridges.clone(), utc_offset);
 
     let store_for_runs = Arc::clone(&store);
     automation
@@ -146,13 +167,33 @@ async fn serve(source: Source) -> anyhow::Result<()> {
             });
         }))
         .await;
-    automation.spawn();
-    bridges.start_all();
+    automation.spawn(shutdown.clone());
+    bridges.start_all(shutdown.clone()).await;
+    bridges.spawn_energy_sampler(shutdown.clone());
+
+    let retention_days = cfg.instance.history_retention_days.max(1);
+    let retention_store = Arc::clone(&store);
+    let retention_shutdown = shutdown.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+        loop {
+            tokio::select! {
+                () = retention_shutdown.cancelled() => break,
+                _ = tick.tick() => {}
+            }
+            if let Err(err) =
+                homemanager_db::prune_retention(&*retention_store, retention_days).await
+            {
+                warn!(error = %err, "retention prune failed");
+            }
+        }
+    });
 
     let reg_for_reload = Arc::clone(&registry);
     let store_for_reload = Arc::clone(&store);
     if let Err(err) = home.spawn_watcher(
         bus,
+        shutdown.clone(),
         Arc::new(move |next| {
             let registry = Arc::clone(&reg_for_reload);
             let store = Arc::clone(&store_for_reload);

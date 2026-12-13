@@ -208,14 +208,19 @@ pub async fn reset_dashboard(
     Ok(Json(saved))
 }
 
+/// Deletes a tab. Home always exists: deleting it resets it to the default cards
+/// (200 with the fresh layout), which older clients use as "reset home".
 pub async fn delete_dashboard(
     user: Principal,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
     edit(&user)?;
     if id == HOME_DASHBOARD_ID {
-        return Err(ApiError::conflict("the home dashboard cannot be deleted"));
+        return reset_dashboard(user, State(state), Path(id))
+            .await
+            .map(IntoResponse::into_response);
     }
     if state
         .store
@@ -223,7 +228,7 @@ pub async fn delete_dashboard(
         .await
         .map_err(ApiError::internal)?
     {
-        Ok(StatusCode::NO_CONTENT)
+        Ok(StatusCode::NO_CONTENT.into_response())
     } else {
         Err(ApiError::not_found("dashboard not found"))
     }
