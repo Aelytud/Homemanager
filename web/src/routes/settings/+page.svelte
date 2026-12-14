@@ -165,8 +165,22 @@
       bridgeConfigs = res.configs;
     } catch {
       // Keep existing list on transient error.
+    } finally {
+      configsLoaded = true;
     }
   }
+
+  // `?configure=<bridge>` (from the setup guide) opens that bridge's settings straight away.
+  let configsLoaded = $state(false);
+  let configureHandled = false;
+  $effect(() => {
+    const want = page.url.searchParams.get('configure');
+    if (!want || configureHandled || !canManageBridges || !configsLoaded) return;
+    const b = bridges.find((x) => x.id === want);
+    if (!b) return;
+    configureHandled = true;
+    openBridgeConfig(b);
+  });
 
   $effect(() => {
     if (tab === 'integrations' && session.can('bridges.read')) {

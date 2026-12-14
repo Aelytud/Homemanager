@@ -19,9 +19,10 @@
     type RailIconName
   } from '@aelytud/kronos-ui';
   import CardPreview from '$lib/components/CardPreview.svelte';
+  import SetupGuide from '$lib/components/SetupGuide.svelte';
   import HomeCard, { type HomeCardItem } from '$lib/components/HomeCard.svelte';
   import { fromDto, toDto } from '$lib/dashboard.js';
-  import { stateText } from '$lib/entity.js';
+  import { hasPowerMeter, stateText } from '$lib/entity.js';
   import { session } from '$lib/state/session.svelte.js';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
@@ -30,6 +31,7 @@
     deleteDashboard,
     getAreas,
     getDashboard,
+    getDevices,
     getDashboards,
     getEnergy,
     getEntities,
@@ -291,6 +293,19 @@
   const greeting = hour < 5 ? 'Good night' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
   const name = $derived(session.user?.displayName ?? session.user?.username ?? '');
 
+  const metered = $derived(hasPowerMeter(entities));
+
+  // First-run guide: until devices are connected and placed in rooms, or until it is hidden.
+  const GUIDE_KEY = 'homemanager.setupGuide.hidden';
+  let guideHidden = $state(typeof localStorage !== 'undefined' && localStorage.getItem(GUIDE_KEY) === '1');
+  const devices = $derived(getDevices());
+  const setupDone = $derived(devices.length > 0 && areas.length > 0 && devices.every((d) => d.areaId));
+  const showGuide = $derived(!guideHidden && !setupDone && getDashboards() !== null);
+  function hideGuide(): void {
+    guideHidden = true;
+    localStorage.setItem(GUIDE_KEY, '1');
+    pushToast({ title: 'Guide hidden', description: 'Settings → Rooms and Integrations hold the same steps.' });
+  }
   const lightsOn = $derived(entities.filter((e) => e.domain === 'light' && e.state === 'on'));
   const openings = $derived(entities.filter((e) => e.domain === 'binary_sensor' && String(e.attributes.device_class ?? '').includes('door') && e.state === 'on'));
   const unlocked = $derived(entities.filter((e) => e.domain === 'lock' && e.state !== 'locked'));
@@ -309,12 +324,14 @@
 
   const chips = $derived(
     [
-      { icon: 'lightbulb' as const, text: lightsOn.length ? `${lightsOn.length} ${lightsOn.length === 1 ? 'light' : 'lights'} on` : 'All lights off', href: '/devices?domain=light', warn: false },
+      entities.some((e) => e.domain === 'light')
+        ? { icon: 'lightbulb' as const, text: lightsOn.length ? `${lightsOn.length} ${lightsOn.length === 1 ? 'light' : 'lights'} on` : 'All lights off', href: '/devices?domain=light', warn: false }
+        : null,
       openings.length ? { icon: 'door' as const, text: `${openings.map((e) => e.name).join(', ')} open`, href: '/devices?domain=binary_sensor', warn: true } : null,
       unlocked.length ? { icon: 'unlock' as const, text: `${unlocked.length} unlocked`, href: '/devices?domain=lock', warn: true } : null,
       insideTemp ? { icon: 'thermometer' as const, text: `${stateText(insideTemp)} inside`, href: '/devices?domain=sensor', warn: false } : null,
-      energy ? { icon: 'zap' as const, text: `${(energy.flow.homeW / 1000).toFixed(2)} kW now`, href: '/energy', warn: false } : null,
-      energy && energy.flow.solarW > 5 ? { icon: 'sun' as const, text: `${(energy.flow.solarW / 1000).toFixed(2)} kW solar`, href: '/energy', warn: false } : null
+      energy && metered ? { icon: 'zap' as const, text: `${(energy.flow.homeW / 1000).toFixed(2)} kW now`, href: '/energy', warn: false } : null,
+      energy && metered && energy.flow.solarW > 5 ? { icon: 'sun' as const, text: `${(energy.flow.solarW / 1000).toFixed(2)} kW solar`, href: '/energy', warn: false } : null
     ].filter((c) => c !== null)
   );
 </script>
@@ -349,6 +366,10 @@
         <button type="button" class="home-tab is-add" onclick={() => (newTabOpen = true)}><Icon name="plus" size={14} />New tab</button>
       {/if}
     </nav>
+
+    {#if showGuide}
+      <SetupGuide onhide={hideGuide} />
+    {/if}
 
     <nav class="home-chips" aria-label="At a glance">
       {#each chips as c (c.text)}

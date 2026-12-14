@@ -33,7 +33,7 @@
   import EnergyFlow from './EnergyFlow.svelte';
   import TrendChart from './TrendChart.svelte';
   import { api } from '$lib/api/client.js';
-  import { entityIcon, formatRunDetail, formatRunStatus, isControllable, isRunError, stateText } from '$lib/entity.js';
+  import { entityIcon, formatRunDetail, formatRunStatus, hasPowerMeter, isControllable, isRunError, stateText } from '$lib/entity.js';
   import {
     getAreas,
     getAutomations,
@@ -174,6 +174,14 @@
   </header>
 {/snippet}
 
+{#snippet empty(title: string, text: string, href?: string, action?: string)}
+  <div class="hc-blank">
+    <strong>{title}</strong>
+    <span>{text}</span>
+    {#if href && action}<a {href}>{action}<Icon name="chevron-right" size={13} /></a>{/if}
+  </div>
+{/snippet}
+
 {#if kind === 'custom'}
   <section class="hc">
     <header class="hc-head">
@@ -225,24 +233,43 @@
   </section>
 {:else if kind === 'energy_flow'}
   {@const energy = getEnergy()}
+  {@const metered = hasPowerMeter(entities)}
   <section class="hc">
-    {@render head(card.title, energy ? `${(energy.flow.homeW / 1000).toFixed(2)} kW now` : undefined, '/energy')}
-    {#if energy}<div class="hc-grow"><EnergyFlow flow={energy.flow} compact={h < 5} /></div>{:else}<p class="hc-empty">No energy data.</p>{/if}
+    {@render head(card.title, energy && metered ? `${(energy.flow.homeW / 1000).toFixed(2)} kW now` : undefined, '/energy')}
+    {#if energy && metered}
+      <div class="hc-grow"><EnergyFlow flow={energy.flow} compact={h < 5} /></div>
+    {:else}
+      {@render empty('No power meter yet', 'Connect a meter, a smart plug or your inverter and the flow shows up here.', '/energy', 'How to connect one')}
+    {/if}
   </section>
 {:else if kind === 'scenes'}
-  <section class="hc is-plain">
-    <div class="hc-scenes" bind:clientWidth={sceneW} bind:clientHeight={sceneH} style:grid-template-columns="repeat({sceneGrid.cols}, minmax(0, 1fr))" style:grid-template-rows="repeat({sceneGrid.rows}, minmax(0, 1fr))">
-      {#each getScenes().slice(0, sceneGrid.shown) as s (s.id)}
-        <div class="hc-scene"><SceneButton scene={s} disabled={!session.can('automations.trigger')} /></div>
-      {/each}
-    </div>
-  </section>
+  {#if getScenes().length}
+    <section class="hc is-plain">
+      <div class="hc-scenes" bind:clientWidth={sceneW} bind:clientHeight={sceneH} style:grid-template-columns="repeat({sceneGrid.cols}, minmax(0, 1fr))" style:grid-template-rows="repeat({sceneGrid.rows}, minmax(0, 1fr))">
+        {#each getScenes().slice(0, sceneGrid.shown) as s (s.id)}
+          <div class="hc-scene"><SceneButton scene={s} disabled={!session.can('automations.trigger')} /></div>
+        {/each}
+      </div>
+    </section>
+  {:else}
+    <section class="hc">
+      {@render head(card.title || 'Scenes')}
+      {@render empty('No scenes yet', 'A scene sets several devices at once, like “Movie night”.', '/automations?tab=scenes', 'Create a scene')}
+    </section>
+  {/if}
 {:else if kind === 'rooms'}
-  <section class="hc is-plain">
-    <div class="hc-rooms" bind:clientWidth={roomW} bind:clientHeight={roomH} style:grid-template-columns="repeat({roomGrid.cols}, minmax(0, 1fr))" style:grid-template-rows="repeat({roomGrid.rows}, minmax(0, 1fr))">
-      {#each areas.slice(0, roomGrid.shown) as a (a.id)}<RoomTile area={a} onopen={(x) => (sheet = x)} />{/each}
-    </div>
-  </section>
+  {#if areas.length}
+    <section class="hc is-plain">
+      <div class="hc-rooms" bind:clientWidth={roomW} bind:clientHeight={roomH} style:grid-template-columns="repeat({roomGrid.cols}, minmax(0, 1fr))" style:grid-template-rows="repeat({roomGrid.rows}, minmax(0, 1fr))">
+        {#each areas.slice(0, roomGrid.shown) as a (a.id)}<RoomTile area={a} onopen={(x) => (sheet = x)} />{/each}
+      </div>
+    </section>
+  {:else}
+    <section class="hc">
+      {@render head(card.title || 'Rooms')}
+      {@render empty('No rooms yet', 'Add your rooms, then put devices in them. Each room becomes a tile here.', '/settings', 'Add rooms')}
+    </section>
+  {/if}
 {:else if kind === 'clock'}
   <section class="hc is-plain hc-clock">
     <span class="hc-time">{now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
@@ -261,6 +288,8 @@
           </li>
         {/each}
       </ul>
+    {:else if entities.length === 0}
+      {@render empty('Nothing to watch yet', 'Doors, locks, air quality and batteries show up here once devices are paired.')}
     {:else}
       <p class="hc-calm"><Icon name="check-circle" size={20} />All doors closed and locked. Nothing needs you.</p>
     {/if}
@@ -286,7 +315,10 @@
 {:else if kind === 'automations'}
   <section class="hc">
     {@render head(card.title, undefined, '/automations')}
-    <ul class="hc-list" bind:clientHeight={listH}>
+    {#if autoAll.length === 0}
+      {@render empty('No automations yet', 'Let the home react on its own, for example lights on at sunset.', '/automations', 'Create one')}
+    {/if}
+    <ul class="hc-list" bind:clientHeight={listH} hidden={autoAll.length === 0}>
       {#each autoAll.slice(0, Math.max(1, autoShown)) as a (a.id)}
         <li>
           <span class="hc-list-name">{a.name}</span>
@@ -300,7 +332,10 @@
 {:else if kind === 'activity'}
   <section class="hc">
     {@render head(card.title, undefined, '/logs')}
-    <ul class="hc-list" bind:clientHeight={listH}>
+    {#if getRuns().length === 0}
+      {@render empty('Nothing has run yet', 'Automation runs and their results are listed here.')}
+    {/if}
+    <ul class="hc-list" bind:clientHeight={listH} hidden={getRuns().length === 0}>
       {#each getRuns().slice(0, fitRows(8)) as r (r.id)}
         <li>
           <span class="hc-list-time">{new Date(r.executedAt).toTimeString().slice(0, 5)}</span>
@@ -332,6 +367,12 @@
 {#if sheet}<RoomSheet area={sheet} onclose={() => (sheet = null)} />{/if}
 
 <style>
+  .hc-blank { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 0; padding: 8px 12px; font-size: 14px; line-height: 20px; color: var(--ink-muted); text-align: center; text-wrap: balance; }
+  .hc-blank strong { color: var(--ink); font-size: 15px; font-weight: 600; }
+  .hc-blank a { display: inline-flex; align-items: center; gap: 2px; align-self: center; margin-top: 6px; color: var(--ink); font-weight: 500; text-decoration: none; }
+  .hc-blank a:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .hc-blank a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+  .hc-list[hidden] { display: none; }
   .hc { display: flex; flex-direction: column; gap: 14px; height: 100%; min-height: 0; padding: 16px 18px 18px; border-radius: var(--tile-radius, 20px); background: var(--tile-bg, var(--bg-100)); color: var(--ink); overflow: hidden; transition: background-color 220ms ease; }
   .hc.is-plain { padding: 0; background: none; overflow: visible; }
   .hc-head { display: flex; align-items: center; gap: 10px; min-height: 32px; }

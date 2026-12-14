@@ -182,8 +182,9 @@
 
 <style>
   .tp { gap: 0; }
-  .tp-body { padding: 0 var(--space-6) var(--space-8); }
-  .tp-sum { margin: 0 0 28px; font-size: 14px; color: var(--ink-muted); }
+  /* The map sits in the middle of the page instead of hugging the left edge. */
+  .tp-body { width: 100%; max-width: 1180px; margin: 0 auto; padding: 0 var(--space-6) var(--space-8); }
+  .tp-sum { margin: 0 0 32px; font-size: 14px; color: var(--ink-muted); text-align: center; }
   .tp-sum .is-bad { color: var(--warning); }
 
   .tp-stage { position: relative; display: grid; grid-template-columns: 200px minmax(0, 1fr); column-gap: 72px; align-items: center; padding-bottom: 32px; }
@@ -198,7 +199,7 @@
   .tp-hubcol { align-self: stretch; display: grid; align-items: center; }
   .tp-lanes { display: flex; flex-direction: column; gap: 28px; }
   .tp-lane { display: grid; grid-template-columns: 220px minmax(0, 1fr); column-gap: 64px; align-items: center; animation: tp-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both; animation-delay: calc(var(--i) * 50ms); }
-  .tp-devs { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px 12px; }
+  .tp-devs { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px 12px; max-width: 640px; }
   .tp-devs li { animation: tp-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both; animation-delay: calc(var(--i) * 50ms + min(var(--j), 12) * 18ms); }
   @keyframes tp-in { from { opacity: 0; translate: 0 4px; } to { opacity: 1; translate: none; } }
 

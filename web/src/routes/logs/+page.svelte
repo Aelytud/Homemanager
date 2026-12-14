@@ -12,7 +12,12 @@
     title="Event logs"
     description="Live stream from the Rust EventBus, protocol bridges, and YAML automation engine."
   />
-  <div class="u-main-body">
-    <LogView lines={logs} height={540} />
+  <div class="u-main-body lg-body">
+    <LogView lines={logs} height="fill" />
   </div>
 </div>
+
+<style>
+  /* The log fills the window below the header; it scrolls inside, the page does not. */
+  .lg-body { flex: 1; min-height: 0; }
+</style>

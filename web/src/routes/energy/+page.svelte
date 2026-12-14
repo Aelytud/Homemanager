@@ -2,6 +2,7 @@
   import {
     AreaChart,
     BarChart,
+    Button,
     ChartPanel,
     PageHeader,
     TimeRangePicker,
@@ -10,8 +11,18 @@
     type BarStack,
     type RangeOption
   } from '@aelytud/kronos-ui';
-  import { getEnergy, getOverview, refreshEnergy, refreshOverview } from '$lib/state/home.svelte.js';
+  import { getEnergy, getEntities, getOverview, refreshEnergy, refreshOverview } from '$lib/state/home.svelte.js';
   import EnergyFlow from '$lib/components/EnergyFlow.svelte';
+  import { hasPowerMeter } from '$lib/entity.js';
+
+  const ASCII_METER = [
+    '   .-----------.   ',
+    '   |  0000.0 kWh|  ',
+    '   |  [  ] [  ] |  ',
+    '   `---+---+---´   ',
+    '       |   |       ',
+    '  ~~~~~+   +~~~~~  '
+  ].join('\n');
 
   let range = $state<'day' | 'week' | 'month'>('day');
   let refreshSec = $state(30);
@@ -25,6 +36,9 @@
 
   const energy = $derived(getEnergy());
   const overview = $derived(getOverview());
+  /** Something measures power: a meter, a plug, an inverter. Without one there is nothing "live". */
+  const metered = $derived(hasPowerMeter(getEntities()));
+  const live = $derived(metered && refreshSec > 0);
 
   async function selectRange(next: string): Promise<void> {
     const valid = next === 'week' || next === 'month' ? next : 'day';
@@ -115,8 +129,25 @@
   </PageHeader>
 
   <div class="u-main-body en">
+    {#if !metered}
+      <section class="en-none">
+        <pre class="en-none-art" aria-hidden="true">{ASCII_METER}</pre>
+        <div>
+          <h2>No power meter connected yet</h2>
+          <p>
+            This page fills in once something measures power: a smart meter reader, a plug with power
+            measurement or your solar inverter. Connect it through a bridge, then tell Homemanager what it
+            measures (home total, solar, grid or battery) in its device settings.
+          </p>
+          <div class="en-none-actions">
+            <Button variant="primary" href="/settings?tab=integrations">Connect a bridge</Button>
+            <Button variant="ghost" href="/devices">Assign a meter</Button>
+          </div>
+        </div>
+      </section>
+    {/if}
     <!-- One focal point: the live flow. Beside it the day in plain words. -->
-    <section class="en-hero">
+    <section class="en-hero" class:is-idle={!metered}>
       <div class="en-flow" aria-label="Power right now">
         {#if energy}<EnergyFlow flow={energy.flow} />{/if}
       </div>
@@ -144,12 +175,12 @@
       {/if}
     </section>
 
-    <ChartPanel title="Where the power came from" live={refreshSec > 0} {loading}>
+    <ChartPanel title="Where the power came from" {live} {loading}>
       <BarChart label="Energy sources" unit="kWh" data={barData} stack={ENERGY_STACKS} legend stats={false} height={220} {loading} />
     </ChartPanel>
 
     <div class="en-split">
-      <ChartPanel title="Use today and yesterday" live={refreshSec > 0} {loading}>
+      <ChartPanel title="Use today and yesterday" {live} {loading}>
         <AreaChart label="Load" unit="W" series={powerSeries} labels={overview?.telemetry.labels ?? []} height={220} fill legend="list" syncGroup="homemanager-energy" />
       </ChartPanel>
 
@@ -175,6 +206,13 @@
 
 <style>
   .en { display: flex; flex-direction: column; gap: var(--space-8); padding: 0 var(--space-6) var(--space-8); }
+  .en-none { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-8); align-items: center; padding: var(--space-8); border-radius: var(--radius-lg); background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line); }
+  .en-none h2 { margin: 0 0 var(--space-2); font-size: 18px; line-height: 26px; font-weight: 600; }
+  .en-none p { margin: 0; max-width: 62ch; color: var(--ink-muted); font-size: 14px; line-height: 22px; }
+  .en-none-art { margin: 0; color: var(--ink-subtle); font-family: var(--font-mono); font-size: 13px; line-height: 17px; }
+  .en-none-actions { display: flex; gap: var(--space-2); margin-top: var(--space-4); }
+  .en-hero.is-idle { opacity: 0.45; }
+  @media (max-width: 720px) { .en-none { grid-template-columns: 1fr; } .en-none-art { display: none; } }
   .en-hero { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(280px, 1fr); gap: var(--space-8); align-items: center; }
   .en-flow { min-width: 0; display: flex; height: clamp(300px, 38vh, 420px); }
   .en-day h2, .en-users h2 { margin: 0 0 var(--space-3); font-size: 16px; line-height: 24px; font-weight: 600; }

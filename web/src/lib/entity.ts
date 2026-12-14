@@ -141,3 +141,10 @@ export function toggleCommand(e: EntityItem, on: boolean): { action: string; par
   if (e.domain === 'cover') return { action: on ? 'open' : 'close' };
   return { action: on ? 'turn_on' : 'turn_off' };
 }
+
+const POWER_UNITS = new Set(['W', 'kW', 'Wh', 'kWh']);
+
+/** True when something in the home measures power (a meter, a plug, an inverter). */
+export function hasPowerMeter(entities: { unit?: string | null }[]): boolean {
+  return entities.some((e) => POWER_UNITS.has(e.unit ?? ''));
+}

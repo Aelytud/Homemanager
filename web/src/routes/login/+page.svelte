@@ -3,4 +3,4 @@
   import { session } from '$lib/state/session.svelte.js';
 </script>
 
-<LoginPage {session} appName="Homemanager" />
+<LoginPage {session} appName="Homemanager" logo="/logo.svg" art="waves" tagline="Lights, climate and power at home." />
