@@ -267,7 +267,7 @@
       description="Everything paired with the home: where it is, how it is connected and whether it answers. Switch things on the Home page."
     />
 
-    <div class="u-main-body" style="gap: var(--space-5)">
+    <div class="u-main-body">
       <FilterBar
         fields={filterFields}
         bind:filters

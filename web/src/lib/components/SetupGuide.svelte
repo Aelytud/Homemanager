@@ -145,7 +145,7 @@
 </section>
 
 <style>
-  .sg { display: flex; flex-direction: column; gap: var(--space-5); padding: var(--space-6); border-radius: var(--radius-lg); background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line); }
+  .sg { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-6); border-radius: var(--radius-lg); background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line); }
   .sg-head { display: flex; align-items: flex-start; gap: var(--space-6); }
   .sg-intro { flex: 1; min-width: 0; }
   .sg-intro h2 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; letter-spacing: -0.01em; }

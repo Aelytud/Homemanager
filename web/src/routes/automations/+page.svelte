@@ -245,7 +245,7 @@
     {/snippet}
   </PageHeader>
 
-  <div class="u-main-body" style="gap: var(--space-5); padding-top: var(--space-5)">
+  <div class="u-main-body" style="padding-top: var(--space-4)">
     <Tabs items={subNavItems} bind:value={tab} />
 
     {#if tab === 'automations'}

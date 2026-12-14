@@ -210,7 +210,7 @@
   .en-day dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 500; }
   .en-note { margin: var(--space-4) 0 0; font-size: 14px; line-height: 22px; color: var(--ink-muted); }
   .en-note strong { color: var(--ink); font-weight: 500; }
-  .en-battery { margin-top: var(--space-5); }
+  .en-battery { margin-top: var(--space-4); }
   .en-battery-head, .en-user-head { display: flex; justify-content: space-between; gap: var(--space-3); font-size: 14px; font-variant-numeric: tabular-nums; }
   .en-battery-head span:last-child { color: var(--ink-muted); }
   .en-battery-bar, .en-user-bar { height: 6px; margin-top: 6px; border-radius: 3px; background: var(--bg-200); overflow: hidden; }
