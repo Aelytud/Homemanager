@@ -58,20 +58,10 @@
     }
   }
 
-  const ART = [
-    '        /\\        ',
-    '       /  \\   ~   ',
-    '      /    \\      ',
-    '     /______\\     ',
-    '     | []  []|    ',
-    '     |   __  |    ',
-    '_____|__|__|_|____'
-  ].join('\n');
 </script>
 
 <section class="sg" aria-labelledby="sg-title">
   <header class="sg-head">
-    <pre class="sg-art" aria-hidden="true">{ART}</pre>
     <div class="sg-intro">
       <h2 id="sg-title">Set up your home</h2>
       <p>Three steps until this page shows your own rooms and devices. {done} of 3 done.</p>
@@ -155,9 +145,8 @@
 </section>
 
 <style>
-  .sg { display: flex; flex-direction: column; gap: var(--space-5); padding: var(--space-6); border-radius: 20px; background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line); }
-  .sg-head { display: flex; align-items: center; gap: var(--space-6); }
-  .sg-art { flex: none; margin: 0; font-family: var(--font-mono); font-size: 12px; line-height: 14px; color: var(--ink-subtle); }
+  .sg { display: flex; flex-direction: column; gap: var(--space-5); padding: var(--space-6); border-radius: var(--radius-lg); background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line); }
+  .sg-head { display: flex; align-items: flex-start; gap: var(--space-6); }
   .sg-intro { flex: 1; min-width: 0; }
   .sg-intro h2 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; letter-spacing: -0.01em; }
   .sg-intro p { margin: 4px 0 10px; color: var(--ink-muted); font-size: 14px; }
@@ -178,17 +167,17 @@
   .sg-note { font-size: 13px !important; }
 
   .sg-ways { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--space-2); }
-  .sg-ways li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: 12px 14px; border-radius: 12px; background: var(--bg-000); box-shadow: inset 0 0 0 1px var(--line); }
+  .sg-ways li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: 12px 14px; border-radius: var(--radius-md); background: var(--bg-000); box-shadow: inset 0 0 0 1px var(--line); }
   .sg-ways div { display: flex; flex-direction: column; min-width: 0; font-size: 13px; line-height: 19px; color: var(--ink-muted); }
   .sg-ways strong { font-size: 14px; font-weight: 600; color: var(--ink); }
   .sg-ways em { font-style: normal; font-size: 12px; color: var(--warning); }
   .sg-ways em.is-ok { color: var(--success); }
 
   .sg-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-  .sg-chip { display: inline-flex; align-items: center; gap: 4px; height: 32px; padding: 0 12px; border: 0; border-radius: 16px; background: var(--bg-000); box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--ink); font: inherit; font-size: 13px; text-decoration: none; cursor: pointer; }
+  .sg-chip { display: inline-flex; align-items: center; gap: 4px; height: 32px; padding: 0 10px; border: 0; border-radius: var(--radius-md); background: var(--bg-000); box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--ink); font: inherit; font-size: 13px; text-decoration: none; cursor: pointer; }
   .sg-chip:hover:not(:disabled) { background: var(--bg-200); }
   .sg-chip:disabled { opacity: 0.5; cursor: default; }
   .sg-chip.is-link { box-shadow: none; color: var(--ink-muted); }
 
-  @media (max-width: 720px) { .sg-art { display: none; } .sg-head { flex-wrap: wrap; } }
+  @media (max-width: 720px) { .sg-head { flex-wrap: wrap; } }
 </style>

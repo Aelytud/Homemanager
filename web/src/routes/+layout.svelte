@@ -281,7 +281,6 @@
     }}
     onNotificationsDismiss={(ids) => (dismissedIds = new Set([...dismissedIds, ...ids]))}
     appName={instance.name}
-    appSub={instance.subtitle}
     showRail={false}
     {navGroups}
     {commandGroups}
