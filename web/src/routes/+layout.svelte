@@ -259,8 +259,8 @@
     }
   ]);
 
-  // Arrows or WASD move, E or Enter presses, Q closes or goes back.
-  $effect(() => installKeyNav({ onQuit: () => { const p = location.pathname; if (p.startsWith('/display')) void goto('/'); else if (p !== '/') history.back(); } }));
+  // Arrows move, Enter presses; on the wall display also W A S D, E presses and Q goes back.
+  $effect(() => installKeyNav({ wasd: () => location.pathname.startsWith('/display'), onQuit: () => { const p = location.pathname; if (p.startsWith('/display')) void goto('/'); else if (p !== '/') history.back(); } }));
 
   // Pages rise in softly instead of popping (kit motion helper).
   onNavigate(pageTransition);

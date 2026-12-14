@@ -3,12 +3,11 @@
   import { goto } from '$app/navigation';
   import {
     AccessManager,
+    ApiTokenManager,
     Badge,
     Button,
-    Callout,
     Card,
     ConfirmDialog,
-    CopyValue,
     Dialog,
     EmptyState,
     Input,
@@ -20,14 +19,12 @@
     Status,
     Switch,
     Tabs,
-    Table,
     errorMessage,
     pushToast,
-    type TabItem,
-    type TableColumn
+    type TabItem
   } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
-  import { homeApi, tokensApi } from '$lib/api/homemanager.js';
+  import { homeApi } from '$lib/api/homemanager.js';
   import { session } from '$lib/state/session.svelte.js';
   import {
     getAreas,
@@ -39,7 +36,7 @@
     saveBridgeConfig,
     startPairing
   } from '$lib/state/home.svelte.js';
-  import type { ApiTokenItem, AreaItem, BridgeConfigItem, BridgeItem } from '$lib/types/homemanager.js';
+  import type { AreaItem, BridgeConfigItem, BridgeItem } from '$lib/types/homemanager.js';
 
   const initialTab = $derived(page.url.searchParams.get('tab') ?? 'general');
   let tab = $state('general');
@@ -281,54 +278,6 @@
       savingCfg = false;
     }
   }
-
-  // API tokens
-  let tokens = $state<ApiTokenItem[]>([]);
-  let tokenName = $state('');
-  let createdPlaintext = $state<string | null>(null);
-  let creatingToken = $state(false);
-
-  async function loadTokens(): Promise<void> {
-    if (!canTokens) return;
-    const res = await tokensApi.list();
-    tokens = res.tokens;
-  }
-
-  $effect(() => {
-    if (tab === 'tokens' && canTokens) {
-      void loadTokens();
-    }
-  });
-
-  async function createToken(e: SubmitEvent): Promise<void> {
-    e.preventDefault();
-    if (!tokenName.trim()) return;
-    creatingToken = true;
-    try {
-      const res = await tokensApi.create(tokenName.trim());
-      createdPlaintext = res.token;
-      tokens = [res.record, ...tokens];
-      tokenName = '';
-      pushToast({ title: 'API token created', tone: 'success' });
-    } catch (err) {
-      pushToast({ title: errorMessage(err), tone: 'danger' });
-    } finally {
-      creatingToken = false;
-    }
-  }
-
-  async function revokeToken(id: string): Promise<void> {
-    await tokensApi.revoke(id);
-    tokens = tokens.filter((t) => t.id !== id);
-    pushToast({ title: 'Token revoked', tone: 'info' });
-  }
-
-  const tokenColumns: TableColumn<ApiTokenItem>[] = [
-    { key: 'name', label: 'Name', text: (r) => r.name },
-    { key: 'tokenPrefix', label: 'Prefix', mono: true, text: (r) => r.tokenPrefix },
-    { key: 'createdAt', label: 'Created', mono: true, text: (r) => r.createdAt.slice(0, 10) },
-    { key: 'lastUsedAt', label: 'Last used', mono: true, text: (r) => r.lastUsedAt?.slice(0, 10) ?? 'Never' }
-  ];
 </script>
 
 <div class="u-main-col">
@@ -412,28 +361,12 @@
         </div>
       </Section>
     {:else if tab === 'tokens'}
-      <Section title="Personal API tokens">
-        <form onsubmit={createToken} style="display: flex; gap: var(--space-2); max-width: 440px; align-items: end">
-          <Input label="Token label" bind:value={tokenName} placeholder="home-cli" required />
-          <Button type="submit" variant="primary" loading={creatingToken}>Create token</Button>
-        </form>
-
-        {#if createdPlaintext}
-          <Callout tone="success" word="Copy token now">
-            This token will not be shown again:
-            <CopyValue value={createdPlaintext} />
-          </Callout>
-        {/if}
-
-        <Table columns={tokenColumns} rows={tokens}>
-          {#snippet rowActions(row)}
-            <Button size="sm" variant="ghost" onclick={() => void revokeToken(row.id)}>Revoke</Button>
-          {/snippet}
-          {#snippet empty()}
-            <EmptyState title="No API tokens created" description="Create a token above for scripts or external integrations." />
-          {/snippet}
-        </Table>
-      </Section>
+      <ApiTokenManager
+        {api}
+        userPermissions={session.user?.permissions ?? []}
+        isAdmin={session.isAdmin}
+        samplePath="/api/v1/overview"
+      />
     {:else if tab === 'access'}
       <AccessManager {api} canManage={session.canManageAccess} />
     {/if}

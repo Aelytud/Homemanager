@@ -1,10 +1,12 @@
 //! Personal API tokens (`Authorization: Bearer kt_…`), verified by kronos-auth through
 //! [`homemanager_db::StoreTokenVerifier`].
 
+use std::collections::BTreeSet;
+
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use chrono::Utc;
+use chrono::{Duration, Utc};
 use kronos_auth::{AuthMethod, Principal, generate_api_token};
 use kronos_http::ApiError;
 use serde::Deserialize;
@@ -12,13 +14,18 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use homemanager_core::model::ApiTokenRecord;
-use homemanager_core::rbac::PERM_TOKENS_MANAGE;
+use homemanager_core::rbac::{PERM_TOKENS_MANAGE, catalog};
 
 use crate::state::AppState;
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CreateTokenBody {
     pub name: String,
+    #[serde(default)]
+    pub scopes: Option<Vec<String>>,
+    #[serde(default)]
+    pub expires_in_days: Option<i64>,
 }
 
 pub async fn list_tokens(
@@ -51,6 +58,53 @@ pub async fn create_token(
     if name.is_empty() || name.len() > 64 {
         return Err(ApiError::validation("name must be 1–64 characters").field("name", "invalid"));
     }
+
+    let expires_at = match body.expires_in_days {
+        Some(days) => {
+            if !(1..=3650).contains(&days) {
+                return Err(
+                    ApiError::validation("expiresInDays must be between 1 and 3650")
+                        .field("expiresInDays", "out of range"),
+                );
+            }
+            Some(Utc::now() + Duration::days(days))
+        }
+        None => None,
+    };
+
+    let scopes = match body.scopes {
+        Some(raw) => {
+            let cat = catalog();
+            let mut clean = BTreeSet::new();
+            for item in raw {
+                let key = item.trim();
+                if key.is_empty() {
+                    continue;
+                }
+                if !cat.is_valid(key) {
+                    return Err(
+                        ApiError::validation(format!("unknown permission scope '{key}'"))
+                            .field("scopes", "unknown permission"),
+                    );
+                }
+                if !user.is_admin() && !user.has_permission(key) {
+                    return Err(ApiError::forbidden(format!(
+                        "cannot delegate permission '{key}' that you do not hold"
+                    )));
+                }
+                clean.insert(key.to_string());
+            }
+            if clean.is_empty() {
+                return Err(
+                    ApiError::validation("scopes must contain at least one permission")
+                        .field("scopes", "empty"),
+                );
+            }
+            Some(clean.into_iter().collect::<Vec<_>>())
+        }
+        None => None,
+    };
+
     let (token, hash) = generate_api_token();
     let record = ApiTokenRecord {
         id: Uuid::new_v4(),
@@ -60,6 +114,8 @@ pub async fn create_token(
         groups: user.groups.clone(),
         name: name.to_string(),
         token_prefix: token.chars().take(10).collect(),
+        scopes,
+        expires_at,
         last_used_at: None,
         created_at: Utc::now(),
     };

@@ -177,6 +177,8 @@ mod tests {
                     groups: vec!["admins".into()],
                     name: "cli".into(),
                     token_prefix: "kt_1234".into(),
+                    scopes: None,
+                    expires_at: None,
                     last_used_at: None,
                     created_at: Utc::now(),
                 },

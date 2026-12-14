@@ -680,7 +680,7 @@ impl StateStore for PostgresStore {
 
     async fn list_api_tokens(&self, subject: &str) -> Result<Vec<ApiTokenRecord>> {
         let rows = sqlx::query(
-            "SELECT id, subject, username, display_name, groups, name, token_prefix, last_used_at, created_at
+            "SELECT id, subject, username, display_name, groups, name, token_prefix, scopes, expires_at, last_used_at, created_at
              FROM api_tokens WHERE subject = $1 ORDER BY created_at DESC",
         )
         .bind(subject)
@@ -692,8 +692,8 @@ impl StateStore for PostgresStore {
     async fn create_api_token(&self, record: &ApiTokenRecord, token_hash: &str) -> Result<()> {
         sqlx::query(
             "INSERT INTO api_tokens
-               (id, subject, username, display_name, groups, name, token_prefix, token_hash, last_used_at, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+               (id, subject, username, display_name, groups, name, token_prefix, token_hash, scopes, expires_at, last_used_at, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
         )
         .bind(record.id)
         .bind(&record.subject)
@@ -703,6 +703,8 @@ impl StateStore for PostgresStore {
         .bind(&record.name)
         .bind(&record.token_prefix)
         .bind(token_hash)
+        .bind(&record.scopes)
+        .bind(record.expires_at)
         .bind(record.last_used_at)
         .bind(record.created_at)
         .execute(&self.pool)
@@ -722,8 +724,8 @@ impl StateStore for PostgresStore {
     async fn verify_api_token_hash(&self, token_hash: &str) -> Result<Option<ApiTokenRecord>> {
         let row = sqlx::query(
             "UPDATE api_tokens SET last_used_at = NOW()
-             WHERE token_hash = $1
-             RETURNING id, subject, username, display_name, groups, name, token_prefix, last_used_at, created_at",
+             WHERE token_hash = $1 AND (expires_at IS NULL OR expires_at > NOW())
+             RETURNING id, subject, username, display_name, groups, name, token_prefix, scopes, expires_at, last_used_at, created_at",
         )
         .bind(token_hash)
         .fetch_optional(&self.pool)
@@ -1104,6 +1106,8 @@ fn token_from_row(r: &sqlx::postgres::PgRow) -> Result<ApiTokenRecord> {
         groups: r.try_get("groups")?,
         name: r.try_get("name")?,
         token_prefix: r.try_get("token_prefix")?,
+        scopes: r.try_get("scopes")?,
+        expires_at: r.try_get("expires_at")?,
         last_used_at: r.try_get("last_used_at")?,
         created_at: r.try_get("created_at")?,
     })

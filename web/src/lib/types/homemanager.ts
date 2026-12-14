@@ -36,6 +36,8 @@ export interface ApiTokenItem {
   groups: string[];
   name: string;
   tokenPrefix: string;
+  scopes?: string[] | null;
+  expiresAt?: string | null;
   lastUsedAt?: string | null;
   createdAt: string;
 }

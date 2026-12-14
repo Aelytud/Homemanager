@@ -716,3 +716,269 @@ async fn zero_synthetic_telemetry_and_new_crud_endpoints() {
     let dumped = reset_dash.to_string();
     assert!(!dumped.contains("climate.office_thermostat"), "{dumped}");
 }
+
+#[tokio::test]
+async fn scoped_expiring_tokens_single_getters_batch_commands_and_openapi() {
+    use homemanager_core::model::{ApiTokenRecord, Device, DeviceStatus, Domain, Entity, Protocol};
+
+    let home = TempHome::new();
+    let (app, state) = app_with_state(&home).await;
+
+    // 1. OpenAPI 3.1 endpoint is readable without auth and lists core paths.
+    let (status, spec) = call(
+        &app,
+        request(Method::GET, "/api/v1/openapi.json", &As::Anonymous, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(spec["openapi"], "3.1.0");
+    assert!(spec["paths"].get("/api/v1/entities/commands").is_some());
+    assert!(spec["paths"].get("/api/v1/tokens").is_some());
+
+    // 2. Admin-minted scoped token is restricted strictly to granted scopes & loses admin bypass.
+    let (status, created) = call(
+        &app,
+        request(
+            Method::POST,
+            "/api/v1/tokens",
+            &As::Admin,
+            Some(json!({
+                "name": "readonly-ai",
+                "scopes": ["devices.read", "automations.read"],
+                "expiresInDays": 30
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let scoped_tok = created["token"].as_str().unwrap().to_string();
+    assert_eq!(
+        created["record"]["scopes"],
+        json!(["automations.read", "devices.read"])
+    );
+    assert!(created["record"]["expiresAt"].is_string());
+
+    let (status, _) = call(
+        &app,
+        request(
+            Method::GET,
+            "/api/v1/devices",
+            &As::Token(&scoped_tok),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = call(
+        &app,
+        request(
+            Method::POST,
+            "/api/v1/areas",
+            &As::Token(&scoped_tok),
+            Some(json!({ "id": "", "name": "Attic", "floor": "top" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = call(
+        &app,
+        request(
+            Method::PUT,
+            "/api/v1/rbac/groups/grp-test",
+            &As::Token(&scoped_tok),
+            Some(json!({ "permissions": ["devices.read"] })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // 3. Unknown scope -> 422; non-admin scope escalation -> 403.
+    let (status, _) = call(
+        &app,
+        request(
+            Method::POST,
+            "/api/v1/tokens",
+            &As::User("alex"),
+            Some(json!({ "name": "bad", "scopes": ["nope.perm"] })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (status, _) = call(
+        &app,
+        request(
+            Method::POST,
+            "/api/v1/tokens",
+            &As::User("alex"),
+            Some(json!({ "name": "escalate", "scopes": ["rbac.manage"] })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // 4. Expired token returns 401.
+    let (expired_tok, expired_hash) = kronos_auth::generate_api_token();
+    state
+        .store
+        .create_api_token(
+            &ApiTokenRecord {
+                id: uuid::Uuid::new_v4(),
+                subject: "uid-root".into(),
+                username: "root".into(),
+                display_name: None,
+                groups: vec!["grp-homemanager-admin".into()],
+                name: "expired".into(),
+                token_prefix: expired_tok.chars().take(10).collect(),
+                scopes: None,
+                expires_at: Some(chrono::Utc::now() - chrono::Duration::minutes(5)),
+                last_used_at: None,
+                created_at: chrono::Utc::now() - chrono::Duration::days(1),
+            },
+            &expired_hash,
+        )
+        .await
+        .unwrap();
+    let (status, _) = call(
+        &app,
+        request(
+            Method::GET,
+            "/api/v1/devices",
+            &As::Token(&expired_tok),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // 5. Single-resource GET endpoints + batch entity command endpoint.
+    let now = chrono::Utc::now();
+    let areas = state.registry.list_areas().await;
+    let first_area_id = areas[0].id.clone();
+    let (status, area_resp) = call(
+        &app,
+        request(
+            Method::GET,
+            &format!("/api/v1/areas/{first_area_id}"),
+            &As::Token(&scoped_tok),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{area_resp}");
+    assert_eq!(area_resp["area"]["id"], first_area_id);
+
+    let autos = state.registry.list_automations().await;
+    if let Some(a) = autos.first() {
+        let (status, auto_resp) = call(
+            &app,
+            request(
+                Method::GET,
+                &format!("/api/v1/automations/{}", a.id),
+                &As::Token(&scoped_tok),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{auto_resp}");
+    }
+
+    let scenes = state.registry.list_scenes().await;
+    if let Some(s) = scenes.first() {
+        let (status, scene_resp) = call(
+            &app,
+            request(
+                Method::GET,
+                &format!("/api/v1/scenes/{}", s.id),
+                &As::Token(&scoped_tok),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{scene_resp}");
+    }
+
+    state
+        .registry
+        .upsert_device(Device {
+            id: "dev_batch".into(),
+            name: "Batch Dev".into(),
+            area_id: Some(first_area_id),
+            protocol: Protocol::Virtual,
+            bridge_id: "virtual".into(),
+            manufacturer: "Test".into(),
+            model: "V1".into(),
+            sw_version: "1".into(),
+            ieee_or_node_id: "v1".into(),
+            status: DeviceStatus::Online,
+            lqi: None,
+            battery_pct: None,
+            last_seen: now,
+            metadata: json!({}),
+        })
+        .await;
+    state
+        .registry
+        .upsert_entity(Entity {
+            id: "light.batch_1".into(),
+            device_id: "dev_batch".into(),
+            area_id: None,
+            bridge_id: "virtual".into(),
+            protocol: Protocol::Virtual,
+            name: "Batch Light".into(),
+            domain: Domain::Light,
+            state: "off".into(),
+            numeric_value: None,
+            unit: None,
+            attributes: json!({}),
+            capabilities: vec!["turn_on".into(), "turn_off".into()],
+            last_changed: now,
+            last_updated: now,
+        })
+        .await;
+
+    let (status, dev_resp) = call(
+        &app,
+        request(
+            Method::GET,
+            "/api/v1/devices/dev_batch",
+            &As::Token(&scoped_tok),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{dev_resp}");
+    assert_eq!(dev_resp["entities"][0]["id"], "light.batch_1");
+
+    let (status, ent_resp) = call(
+        &app,
+        request(
+            Method::GET,
+            "/api/v1/entities/light.batch_1",
+            &As::Token(&scoped_tok),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{ent_resp}");
+
+    let (status, batch_resp) = call(
+        &app,
+        request(
+            Method::POST,
+            "/api/v1/entities/commands",
+            &As::User("alex"),
+            Some(json!({
+                "commands": [
+                    { "entityId": "light.batch_1", "action": "turn_on" },
+                    { "entityId": "light.missing", "action": "turn_on" }
+                ]
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{batch_resp}");
+    assert_eq!(batch_resp["results"].as_array().unwrap().len(), 2);
+}

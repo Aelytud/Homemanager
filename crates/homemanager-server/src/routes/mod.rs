@@ -8,14 +8,16 @@ pub mod tokens;
 pub mod ws;
 
 use axum::Router;
-use axum::routing::{delete, get, patch, post, put};
+use axum::routing::{delete, get, post, put};
 
+use crate::openapi;
 use crate::state::AppState;
 
 /// Builds the API router (wrap it with `Auth::install` and serve it with `kronos_http::Server`).
 pub fn router(state: AppState) -> Router {
     let rbac = state.rbac.clone();
     Router::new()
+        .route("/api/v1/openapi.json", get(openapi::get_openapi))
         .route("/api/v1/instance", get(system::instance))
         .route("/api/v1/overview", get(system::overview))
         .route("/api/v1/energy", get(energy::get_energy))
@@ -46,17 +48,27 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/api/v1/areas/{id}",
-            put(devices::update_area).delete(devices::delete_area),
+            get(devices::get_area)
+                .put(devices::update_area)
+                .delete(devices::delete_area),
         )
         .route("/api/v1/devices", get(devices::list_devices))
         .route(
             "/api/v1/devices/{id}",
-            patch(devices::update_device).delete(devices::delete_device),
+            get(devices::get_device)
+                .patch(devices::update_device)
+                .delete(devices::delete_device),
         )
         .route("/api/v1/entities", get(devices::list_entities))
         .route(
+            "/api/v1/entities/commands",
+            post(devices::batch_command_entities),
+        )
+        .route(
             "/api/v1/entities/{id}",
-            patch(devices::update_entity).delete(devices::delete_entity),
+            get(devices::get_entity)
+                .patch(devices::update_entity)
+                .delete(devices::delete_entity),
         )
         .route(
             "/api/v1/entities/{id}/command",
@@ -72,7 +84,9 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/api/v1/automations/{id}",
-            put(automations::update_automation).delete(automations::delete_automation),
+            get(automations::get_automation)
+                .put(automations::update_automation)
+                .delete(automations::delete_automation),
         )
         .route(
             "/api/v1/automations/{id}/toggle",
@@ -89,7 +103,9 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/api/v1/scenes/{id}",
-            put(automations::update_scene).delete(automations::delete_scene),
+            get(automations::get_scene)
+                .put(automations::update_scene)
+                .delete(automations::delete_scene),
         )
         .route(
             "/api/v1/scenes/{id}/activate",

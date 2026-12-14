@@ -345,12 +345,13 @@ impl StateStore for MemoryStore {
         &self,
         token_hash: &str,
     ) -> anyhow::Result<Option<ApiTokenRecord>> {
+        let now = Utc::now();
         let mut tokens = self.api_tokens.write().await;
         Ok(tokens
             .iter_mut()
-            .find(|(_, hash)| hash == token_hash)
+            .find(|(rec, hash)| hash == token_hash && rec.expires_at.is_none_or(|exp| exp > now))
             .map(|(rec, _)| {
-                rec.last_used_at = Some(Utc::now());
+                rec.last_used_at = Some(now);
                 rec.clone()
             }))
     }

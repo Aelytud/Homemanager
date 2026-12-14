@@ -51,6 +51,11 @@ enum Commands {
         #[arg(long, short)]
         output: Option<PathBuf>,
     },
+    /// Print or write the `OpenAPI` 3.1 specification of the HTTP API.
+    Openapi {
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
     /// Read a password from stdin and print its argon2id hash for `auth.local.users`.
     HashPassword,
 }
@@ -68,6 +73,7 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Commands::HomeSchema { output } => write_home_schema(output.as_deref()),
+        Commands::Openapi { output } => write_openapi(output.as_deref()),
         Commands::HashPassword => {
             let mut line = String::new();
             std::io::stdin().lock().read_line(&mut line)?;
@@ -230,6 +236,19 @@ async fn serve(source: Source) -> anyhow::Result<()> {
 
 fn write_home_schema(output: Option<&Path>) -> anyhow::Result<()> {
     let json = serde_json::to_string_pretty(&schemars::schema_for!(HomeSchema))? + "\n";
+    if let Some(path) = output {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, json).with_context(|| format!("cannot write {}", path.display()))
+    } else {
+        print!("{json}");
+        Ok(())
+    }
+}
+
+fn write_openapi(output: Option<&Path>) -> anyhow::Result<()> {
+    let json = serde_json::to_string_pretty(&homemanager_server::openapi_document(None))? + "\n";
     if let Some(path) = output {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;

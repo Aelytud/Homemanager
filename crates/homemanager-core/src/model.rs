@@ -509,6 +509,10 @@ pub struct ApiTokenRecord {
     pub groups: Vec<String>,
     pub name: String,
     pub token_prefix: String,
+    #[serde(default)]
+    pub scopes: Option<Vec<String>>,
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
     pub last_used_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
 }

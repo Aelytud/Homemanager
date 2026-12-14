@@ -37,6 +37,23 @@ pub async fn list_automations(
     Ok(Json(json!({ "automations": automations })))
 }
 
+pub async fn get_automation(
+    user: Principal,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    user.require_permission(PERM_AUTOMATIONS_READ)
+        .map_err(|e| ApiError::forbidden(e.to_string()))?;
+    let automation = state
+        .registry
+        .list_automations()
+        .await
+        .into_iter()
+        .find(|a| a.id == id)
+        .ok_or_else(|| ApiError::not_found(format!("automation '{id}' not found")))?;
+    Ok(Json(json!({ "automation": automation })))
+}
+
 #[allow(clippy::needless_pass_by_value)]
 fn map_mutation_err(err: anyhow::Error) -> ApiError {
     let msg = err.to_string();
@@ -215,6 +232,23 @@ pub async fn list_scenes(
         .map_err(|e| ApiError::forbidden(e.to_string()))?;
     let scenes = state.registry.list_scenes().await;
     Ok(Json(json!({ "scenes": scenes })))
+}
+
+pub async fn get_scene(
+    user: Principal,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    user.require_permission(PERM_AUTOMATIONS_READ)
+        .map_err(|e| ApiError::forbidden(e.to_string()))?;
+    let scene = state
+        .registry
+        .list_scenes()
+        .await
+        .into_iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| ApiError::not_found(format!("scene '{id}' not found")))?;
+    Ok(Json(json!({ "scene": scene })))
 }
 
 pub async fn create_scene(

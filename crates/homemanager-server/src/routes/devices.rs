@@ -23,6 +23,21 @@ pub struct CommandBody {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchCommandItem {
+    pub entity_id: String,
+    pub action: String,
+    #[serde(default)]
+    pub params: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchCommandBody {
+    pub commands: Vec<BatchCommandItem>,
+}
+
+#[derive(Deserialize)]
 pub struct HistoryQuery {
     #[serde(default = "default_range")]
     pub range: String,
@@ -60,6 +75,23 @@ pub async fn list_areas(
         .map_err(|e| ApiError::forbidden(e.to_string()))?;
     let areas = state.registry.list_areas().await;
     Ok(Json(json!({ "areas": areas })))
+}
+
+pub async fn get_area(
+    user: Principal,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    user.require_permission(PERM_DEVICES_READ)
+        .map_err(|e| ApiError::forbidden(e.to_string()))?;
+    let area = state
+        .registry
+        .list_areas()
+        .await
+        .into_iter()
+        .find(|a| a.id == id)
+        .ok_or_else(|| ApiError::not_found(format!("area '{id}' not found")))?;
+    Ok(Json(json!({ "area": area })))
 }
 
 pub async fn create_area(
@@ -191,6 +223,28 @@ pub async fn list_devices(
     Ok(Json(json!({ "devices": devices })))
 }
 
+pub async fn get_device(
+    user: Principal,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    user.require_permission(PERM_DEVICES_READ)
+        .map_err(|e| ApiError::forbidden(e.to_string()))?;
+    let device = state
+        .registry
+        .get_device(&id)
+        .await
+        .ok_or_else(|| ApiError::not_found(format!("device '{id}' not found")))?;
+    let entities: Vec<_> = state
+        .registry
+        .list_entities()
+        .await
+        .into_iter()
+        .filter(|e| e.device_id == id)
+        .collect();
+    Ok(Json(json!({ "device": device, "entities": entities })))
+}
+
 async fn resolve_area_patch(state: &AppState, val: &Value) -> Result<Option<String>, ApiError> {
     match val {
         Value::Null => Ok(None),
@@ -274,6 +328,21 @@ pub async fn list_entities(
         .map_err(|e| ApiError::forbidden(e.to_string()))?;
     let entities = state.registry.list_entities().await;
     Ok(Json(json!({ "entities": entities })))
+}
+
+pub async fn get_entity(
+    user: Principal,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    user.require_permission(PERM_DEVICES_READ)
+        .map_err(|e| ApiError::forbidden(e.to_string()))?;
+    let entity = state
+        .registry
+        .get_entity(&id)
+        .await
+        .ok_or_else(|| ApiError::not_found(format!("entity '{id}' not found")))?;
+    Ok(Json(json!({ "entity": entity })))
 }
 
 pub async fn update_entity(
@@ -390,6 +459,44 @@ pub async fn command_entity(
         .map_err(|e| ApiError::bad_request(e.to_string()))?;
 
     Ok(Json(json!({ "entity": entity })))
+}
+
+pub async fn batch_command_entities(
+    user: Principal,
+    State(state): State<AppState>,
+    Json(body): Json<BatchCommandBody>,
+) -> Result<Json<Value>, ApiError> {
+    user.require_permission(PERM_DEVICES_CONTROL)
+        .map_err(|e| ApiError::forbidden(e.to_string()))?;
+    if body.commands.is_empty() || body.commands.len() > 100 {
+        return Err(
+            ApiError::validation("commands must contain between 1 and 100 entries")
+                .field("commands", "invalid count"),
+        );
+    }
+
+    let mut results = Vec::with_capacity(body.commands.len());
+    for item in body.commands {
+        let entity_id = item.entity_id;
+        let cmd = EntityCommand {
+            entity_id: entity_id.clone(),
+            action: item.action,
+            params: item.params,
+        };
+        match state.bridges.execute_command(cmd).await {
+            Ok(entity) => results.push(json!({
+                "entityId": entity_id,
+                "ok": true,
+                "entity": entity
+            })),
+            Err(err) => results.push(json!({
+                "entityId": entity_id,
+                "ok": false,
+                "error": err.to_string()
+            })),
+        }
+    }
+    Ok(Json(json!({ "results": results })))
 }
 
 pub async fn entity_history(

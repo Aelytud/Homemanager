@@ -22,6 +22,7 @@ impl ApiTokenVerifier for StoreTokenVerifier {
                 username: t.username,
                 display_name: t.display_name,
                 groups: t.groups,
+                scopes: t.scopes,
             }))
     }
 }
