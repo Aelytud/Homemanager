@@ -39,10 +39,14 @@
       now = new Date();
       if (Date.now() - lastTouch > IDLE_MS && !document.querySelector('[role="dialog"]')) idle = true;
     }, 5_000);
+    const eTimer = setInterval(() => {
+      void refreshEnergy('day');
+    }, 30_000);
     const onFs = () => (full = Boolean(document.fullscreenElement));
     document.addEventListener('fullscreenchange', onFs);
     return () => {
       clearInterval(t);
+      clearInterval(eTimer);
       document.removeEventListener('fullscreenchange', onFs);
     };
   });

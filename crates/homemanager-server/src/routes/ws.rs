@@ -53,8 +53,11 @@ impl WsPerms {
             }
             HomemanagerEvent::BridgeStatus { .. } => self.bridges,
             HomemanagerEvent::AutomationTriggered { .. }
-            | HomemanagerEvent::SceneActivated { .. }
-            | HomemanagerEvent::ConfigReloaded { .. } => self.automations,
+            | HomemanagerEvent::SceneActivated { .. } => self.automations,
+            HomemanagerEvent::ConfigReloaded { file } => match file.as_str() {
+                "areas" | "areas.yaml" => self.devices,
+                _ => self.automations,
+            },
             HomemanagerEvent::LogEvent { .. } => self.logs,
         }
     }
@@ -202,4 +205,44 @@ async fn handle_socket(socket: WebSocket, state: AppState, perms: WsPerms) {
 
     event_task.abort();
     writer_task.abort();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_reloaded_routes_areas_to_devices_and_others_to_automations() {
+        let dev_only = WsPerms {
+            control: false,
+            devices: true,
+            bridges: false,
+            automations: false,
+            logs: false,
+        };
+        let auto_only = WsPerms {
+            control: false,
+            devices: false,
+            bridges: false,
+            automations: true,
+            logs: false,
+        };
+
+        let areas_ev = HomemanagerEvent::ConfigReloaded {
+            file: "areas".to_string(),
+        };
+        let areas_yaml_ev = HomemanagerEvent::ConfigReloaded {
+            file: "areas.yaml".to_string(),
+        };
+        let auto_ev = HomemanagerEvent::ConfigReloaded {
+            file: "automations".to_string(),
+        };
+
+        assert!(dev_only.allows_event(&areas_ev));
+        assert!(dev_only.allows_event(&areas_yaml_ev));
+        assert!(!dev_only.allows_event(&auto_ev));
+
+        assert!(!auto_only.allows_event(&areas_ev));
+        assert!(auto_only.allows_event(&auto_ev));
+    }
 }

@@ -1,126 +1,185 @@
 <script lang="ts">
+  /*
+   * Power right now, the way you would explain it at the house: the home in the middle, the sun
+   * above, the grid on the left, the battery on the right. Each is joined to the home by one line;
+   * dots run along it the way the power goes (into the home = it supplies, out = it takes the
+   * surplus), faster and thicker the more power. Idle lines stay faint. One sentence underneath
+   * says the same in words. Lines and nodes share one fixed-ratio box, so they always meet.
+   * Under ~300 px wide or ~200 px high it becomes a short list.
+   */
+  import { Icon } from '@aelytud/kronos-ui';
   import type { EnergyFlow } from '$lib/types/homemanager.js';
 
-  /**
-   * Live power flow between solar, grid, battery and the house, like the Home Assistant
-   * energy card. Everything is one SVG, so lines and nodes stay aligned at any size.
-   * The split follows the energy balance: solar feeds the house first, then the battery,
-   * the rest is exported; what the house still needs comes from the battery, then the grid.
-   */
   interface Props {
     flow: EnergyFlow;
+    /** Kept for callers; the layout follows the space it gets. */
     compact?: boolean;
   }
-  let { flow, compact = false }: Props = $props();
+  let { flow }: Props = $props();
 
-  const W = 5; // watts below this count as idle
-  const f = $derived.by(() => {
-    const solarToHome = Math.min(flow.solarW, flow.homeW);
-    const surplus = Math.max(0, flow.solarW - solarToHome);
-    const solarToBattery = flow.hasBattery ? Math.min(surplus, flow.batteryChargeW) : 0;
-    const solarToGrid = Math.max(0, surplus - solarToBattery);
-    const need = Math.max(0, flow.homeW - solarToHome);
-    const batteryToHome = flow.hasBattery ? Math.min(need, flow.batteryDischargeW) : 0;
-    const gridToHome = Math.max(0, need - batteryToHome);
-    const gridToBattery = flow.hasBattery ? Math.max(0, flow.batteryChargeW - solarToBattery) : 0;
-    return { solarToHome, solarToBattery, solarToGrid, batteryToHome, gridToHome, gridToBattery };
+  const IDLE = 20;
+  const kw = (w: number) => (Math.abs(w) >= 1000 ? `${(Math.abs(w) / 1000).toFixed(Math.abs(w) >= 10_000 ? 1 : 2)} kW` : `${Math.round(Math.abs(w))} W`);
+
+  type Key = 'solar' | 'grid' | 'battery';
+  // Box is 400 × 240. Home in the middle, the others around it.
+  const W = 400;
+  const H = 240;
+  const P: Record<Key | 'home', [number, number]> = { home: [200, 150], solar: [200, 40], grid: [56, 150], battery: [344, 150] };
+  const R = 28;
+  const RH = 34;
+
+  /** Net flow per spoke, positive = into the home. */
+  const spokes = $derived.by(() => {
+    const list: Array<{ key: Key; w: number }> = [
+      { key: 'solar', w: flow.solarW },
+      { key: 'grid', w: flow.gridImportW - flow.gridExportW }
+    ];
+    if (flow.hasBattery) list.push({ key: 'battery', w: flow.batteryDischargeW - flow.batteryChargeW });
+    return list;
   });
+  const maxW = $derived(Math.max(500, flow.homeW, ...spokes.map((s) => Math.abs(s.w))));
 
-  function kw(w: number): string {
-    return Math.abs(w) >= 1000 ? `${(w / 1000).toFixed(w >= 10_000 ? 1 : 2)} kW` : `${Math.round(w)} W`;
-  }
-  /** Seconds per dash cycle: faster with more power. */
-  function speed(w: number): string {
-    return `${Math.max(0.6, 3.2 - Math.log10(Math.max(w, 10)) * 0.75).toFixed(2)}s`;
-  }
-
-  // Node centres in a 300 × 240 box: solar top, grid left, home right, battery bottom.
-  const P = { solar: [150, 40], grid: [40, 120], home: [260, 120], battery: [150, 200] } as const;
-  const R = 30;
-  type Key = keyof typeof P;
-  function path(a: Key, b: Key): string {
-    const [x1, y1] = P[a];
-    const [x2, y2] = P[b];
-    const dx = x2 - x1;
-    const dy = y2 - y1;
-    const len = Math.hypot(dx, dy);
-    const sx = x1 + (dx / len) * R;
-    const sy = y1 + (dy / len) * R;
-    const ex = x2 - (dx / len) * R;
-    const ey = y2 - (dy / len) * R;
-    // Curve through the centre for the diagonal links, straight for grid → home.
-    if (Math.abs(dy) < 1) return `M ${sx} ${sy} L ${ex} ${ey}`;
-    return `M ${sx} ${sy} Q 150 120 ${ex} ${ey}`;
+  function line(key: Key): { x1: number; y1: number; x2: number; y2: number } {
+    const [ax, ay] = P[key];
+    const [bx, by] = P.home;
+    const len = Math.hypot(bx - ax, by - ay);
+    const ux = (bx - ax) / len;
+    const uy = (by - ay) / len;
+    return { x1: ax + ux * (R + 8), y1: ay + uy * (R + 8), x2: bx - ux * (RH + 8), y2: by - uy * (RH + 8) };
   }
 
-  const links = $derived([
-    { id: 'sh', from: 'solar' as Key, to: 'home' as Key, w: f.solarToHome, cls: 'solar' },
-    { id: 'sb', from: 'solar' as Key, to: 'battery' as Key, w: f.solarToBattery, cls: 'solar', hide: !flow.hasBattery },
-    { id: 'sg', from: 'solar' as Key, to: 'grid' as Key, w: f.solarToGrid, cls: 'export' },
-    { id: 'gh', from: 'grid' as Key, to: 'home' as Key, w: f.gridToHome, cls: 'grid' },
-    { id: 'bh', from: 'battery' as Key, to: 'home' as Key, w: f.batteryToHome, cls: 'battery', hide: !flow.hasBattery },
-    { id: 'gb', from: 'grid' as Key, to: 'battery' as Key, w: f.gridToBattery, cls: 'grid', hide: !flow.hasBattery }
-  ].filter((l) => !l.hide));
+  const STATE: Record<Key, (w: number) => string> = {
+    solar: (w) => (w > IDLE ? 'Making' : 'Not making power'),
+    grid: (w) => (w > IDLE ? 'Buying' : w < -IDLE ? 'Selling' : 'Not used'),
+    battery: (w) => (w > IDLE ? 'Supplying' : w < -IDLE ? 'Charging' : 'Resting')
+  };
+  const NAME: Record<Key, string> = { solar: 'Sun', grid: 'Grid', battery: 'Battery' };
+  const ICON: Record<Key, 'sun' | 'zap' | 'battery'> = { solar: 'sun', grid: 'zap', battery: 'battery' };
 
-  const gridNet = $derived(flow.gridImportW - flow.gridExportW);
-  const summary = $derived(
-    `Solar ${kw(flow.solarW)}, house ${kw(flow.homeW)}, grid ${gridNet >= 0 ? 'import' : 'export'} ${kw(Math.abs(gridNet))}` +
-      (flow.hasBattery ? `, battery ${flow.batterySocPct ?? '–'} %` : '')
-  );
+  const soc = $derived(flow.hasBattery && flow.batterySocPct !== null ? flow.batterySocPct : null);
+  const sentence = $derived.by(() => {
+    const get = (k: Key) => spokes.find((x) => x.key === k)?.w ?? 0;
+    const from: string[] = [];
+    if (get('solar') > IDLE) from.push('the sun');
+    if (get('battery') > IDLE) from.push('the battery');
+    if (get('grid') > IDLE) from.push('the grid');
+    const rest: string[] = [];
+    if (get('battery') < -IDLE) rest.push(`${kw(get('battery'))} charges the battery`);
+    if (get('grid') < -IDLE) rest.push(`${kw(get('grid'))} goes to the grid`);
+    const a = `The home uses ${kw(flow.homeW)}${from.length ? `, from ${from.join(' and ')}` : ''}.`;
+    return rest.length ? `${a} The rest: ${rest.join(', ')}.` : a;
+  });
+  const node = (k: Key) => Math.abs(spokes.find((s) => s.key === k)?.w ?? 0) > IDLE;
 </script>
 
-<figure class="ef" class:is-compact={compact}>
-  <svg viewBox="0 0 300 240" role="img" aria-label={summary}>
-    {#each links as l (l.id)}
-      {@const on = l.w > W}
-      <path d={path(l.from, l.to)} class="ef-track" />
-      {#if on}
-        <path d={path(l.from, l.to)} class={`ef-flow is-${l.cls}`} style:animation-duration={speed(l.w)} />
-      {/if}
+<figure class="ef" aria-label={sentence}>
+  <div class="ef-stage" aria-hidden="true">
+    <div class="ef-box">
+      <svg viewBox="0 0 {W} {H}">
+        {#each spokes as s (s.key)}
+          {@const l = line(s.key)}
+          {@const active = Math.abs(s.w) > IDLE}
+          {@const into = s.w > 0}
+          {@const width = active ? 2 + (Math.abs(s.w) / maxW) * 3 : 1.5}
+          <line class="ef-track" x1={l.x1} y1={l.y1} x2={l.x2} y2={l.y2} stroke-width={width} />
+          {#if active}
+            <line
+              class="ef-flow is-{s.key}"
+              x1={into ? l.x1 : l.x2}
+              y1={into ? l.y1 : l.y2}
+              x2={into ? l.x2 : l.x1}
+              y2={into ? l.y2 : l.y1}
+              stroke-width={width + 2}
+              style:animation-duration="{Math.max(0.5, 2 - (Math.abs(s.w) / maxW) * 1.4)}s"
+            />
+          {/if}
+        {/each}
+      </svg>
+
+      {#each spokes as s (s.key)}
+        <div class="ef-node is-{s.key}" class:is-idle={!node(s.key)} style:left="{(P[s.key][0] / W) * 100}%" style:top="{(P[s.key][1] / H) * 100}%">
+          <span class="ef-disc">
+            {#if s.key === 'battery' && soc !== null}<span class="ef-soc" style:transform="scaleY({soc / 100})"></span>{/if}
+            <Icon name={ICON[s.key]} size={22} />
+          </span>
+          <span class="ef-text">
+            <strong>{node(s.key) ? kw(s.w) : '–'}</strong>
+            <span>{NAME[s.key]} · {STATE[s.key](s.w)}{s.key === 'battery' && soc !== null ? ` · ${soc} %` : ''}</span>
+          </span>
+        </div>
+      {/each}
+      <div class="ef-node is-home" style:left="50%" style:top="{(P.home[1] / H) * 100}%">
+        <span class="ef-disc"><Icon name="home" size={26} /></span>
+        <span class="ef-text"><strong>{kw(flow.homeW)}</strong><span>Home uses</span></span>
+      </div>
+    </div>
+  </div>
+  <p class="ef-say">{sentence}</p>
+
+  <ul class="ef-list">
+    <li class="is-home"><Icon name="home" size={16} /><span>Home uses</span><strong>{kw(flow.homeW)}</strong></li>
+    {#each spokes as s (s.key)}
+      <li class="is-{s.key}"><Icon name={ICON[s.key]} size={16} /><span>{NAME[s.key]} · {STATE[s.key](s.w)}</span><strong>{node(s.key) ? kw(s.w) : '–'}</strong></li>
     {/each}
-
-    {#snippet node(key: Key, label: string, value: string, sub: string, cls: string, active: boolean)}
-      {@const [x, y] = P[key]}
-      <g class={`ef-node is-${cls}`} class:is-idle={!active}>
-        <circle cx={x} cy={y} r={R} />
-        <text x={x} y={y - 4} class="ef-value">{value}</text>
-        <text x={x} y={y + 10} class="ef-label">{label}</text>
-        {#if sub && !compact}<text x={x} y={key === 'battery' ? y + R + 12 : y - R - 5} class="ef-sub">{sub}</text>{/if}
-      </g>
-    {/snippet}
-
-    {@render node('solar', 'Solar', kw(flow.solarW), '', 'solar', flow.solarW > W)}
-    {@render node('grid', gridNet >= 0 ? 'Import' : 'Export', kw(Math.abs(gridNet)), '', gridNet >= 0 ? 'grid' : 'export', Math.abs(gridNet) > W)}
-    {@render node('home', 'House', kw(flow.homeW), '', 'home', true)}
-    {#if flow.hasBattery}
-      {@render node(
-        'battery',
-        flow.batteryChargeW > W ? 'Charging' : flow.batteryDischargeW > W ? 'Discharging' : 'Battery',
-        `${flow.batterySocPct ?? '–'} %`,
-        flow.batteryChargeW > W ? `+${kw(flow.batteryChargeW)}` : flow.batteryDischargeW > W ? `−${kw(flow.batteryDischargeW)}` : '',
-        'battery',
-        flow.batteryChargeW > W || flow.batteryDischargeW > W
-      )}
-    {/if}
-  </svg>
+  </ul>
 </figure>
 
 <style>
-  .ef { position: relative; flex: 1; margin: 0; min-height: 180px; }
-  svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-  .ef-track { fill: none; stroke: var(--line-strong); stroke-width: 1.5; }
-  .ef-flow { fill: none; stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 2 10; animation: ef-dash linear infinite; }
-  @keyframes ef-dash { to { stroke-dashoffset: -24; } }
-  @media (prefers-reduced-motion: reduce) { .ef-flow { animation: none; stroke-dasharray: none; } }
-  .is-solar { --c: var(--series-3, var(--warning)); }
-  .is-grid { --c: var(--series-2, var(--info)); }
-  .is-export { --c: var(--series-4, var(--accent)); }
-  .is-battery { --c: var(--series-1, var(--success)); }
+  .ef { container-type: size; display: flex; flex-direction: column; gap: 8px; flex: 1; width: 100%; height: 100%; min-height: 0; margin: 0; overflow: hidden; }
+  .is-solar { --c: var(--amber); }
+  .is-battery { --c: var(--emerald); }
+  .is-grid { --c: var(--sky); }
   .is-home { --c: var(--ink); }
-  .ef-flow { stroke: var(--c); }
-  .ef-node circle { fill: var(--bg-100); stroke: var(--c); stroke-width: 2; }
-  .ef-node.is-idle circle { stroke: var(--line-strong); }
-  .ef-value { fill: var(--ink); font-size: 12px; font-weight: 600; text-anchor: middle; font-variant-numeric: tabular-nums; }
-  .ef-label { fill: var(--ink-muted); font-size: 9.5px; text-anchor: middle; }
-  .ef-sub { fill: var(--ink-muted); font-size: 10px; text-anchor: middle; font-variant-numeric: tabular-nums; }
+
+  .ef-stage { flex: 1; min-height: 0; display: grid; place-items: end center; container-type: size; }
+  /* Largest 400:240 box that fits the stage (room left for the labels under the nodes). */
+  .ef-box { position: relative; container-type: inline-size; width: min(100cqw, 100cqh * 400 / 240, 720px); aspect-ratio: 400 / 240; }
+  .ef-box svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+
+  .ef-track { stroke: var(--line-strong); stroke-linecap: round; }
+  .ef-flow { stroke: var(--c); stroke-linecap: round; stroke-dasharray: 0 12; animation: ef-run linear infinite; }
+  @keyframes ef-run { to { stroke-dashoffset: -12; } }
+
+  .ef-node { --disc: clamp(44px, 14cqw, 76px); position: absolute; display: flex; flex-direction: column; align-items: center; gap: 6px; transform: translate(-50%, calc(var(--disc) / -2)); }
+  .ef-node.is-home { --disc: clamp(52px, 17cqw, 92px); }
+  .ef-disc { position: relative; display: grid; place-items: center; width: var(--disc); height: var(--disc); border-radius: 50%; overflow: hidden; background: color-mix(in srgb, var(--c) 14%, var(--bg-100)); color: var(--c); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--c) 55%, transparent); transition: background-color 300ms ease, color 300ms ease, box-shadow 300ms ease; }
+  .ef-disc :global(svg) { position: relative; width: 42%; height: 42%; }
+  .is-home .ef-disc { background: var(--bg-200); box-shadow: inset 0 0 0 1.5px var(--line-strong); }
+  .ef-node.is-idle .ef-disc { background: var(--bg-100); color: var(--ink-muted); box-shadow: inset 0 0 0 1.5px var(--line-strong); }
+  .ef-soc { position: absolute; inset: 0; background: color-mix(in srgb, var(--c) 24%, transparent); transform-origin: bottom; transition: transform 600ms ease; }
+  .ef-text { display: flex; flex-direction: column; align-items: center; white-space: nowrap; text-align: center; }
+  .ef-text strong { font-size: clamp(14px, 4.4cqw, 20px); line-height: 1.25; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink); }
+  .ef-text span { font-size: clamp(11px, 3.2cqw, 13px); line-height: 1.3; color: var(--ink-muted); }
+  /* The sun's text sits beside it so it never runs into the home below. */
+  .ef-node.is-solar { flex-direction: row; gap: 12px; transform: translate(calc(var(--disc) / -2), -50%); }
+  .ef-node.is-solar .ef-text { align-items: flex-start; text-align: left; }
+
+  .ef-say { margin: 0; font-size: 13px; line-height: 18px; color: var(--ink-muted); text-align: center; text-wrap: balance; }
+
+  .ef-list { display: none; list-style: none; margin: 0; padding: 0; }
+  .ef-list li { display: flex; align-items: center; gap: 10px; min-height: 32px; font-size: 13px; }
+  .ef-list li + li { border-top: 1px solid var(--line); }
+  .ef-list li :global(svg) { color: var(--c); flex: none; }
+  .ef-list span { flex: 1; color: var(--ink-muted); }
+  .ef-list strong { font-variant-numeric: tabular-nums; }
+
+  @container (max-width: 340px) or (max-height: 230px) {
+    .ef-list { align-self: stretch; }
+    .ef-stage, .ef-say { display: none; }
+    .ef-list { display: block; }
+  }
+  @container (max-height: 130px) {
+    .ef-list li { min-height: 22px; font-size: 12px; }
+    .ef-list li.is-home { display: none; }
+  }
+  /* Wide and low: the four values side by side. */
+  @container (min-width: 520px) and (max-height: 230px) {
+    .ef-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); grid-auto-flow: column; gap: 12px; height: 100%; align-content: center; }
+    .ef-list li, .ef-list li.is-home { display: grid; grid-template-areas: 'i v' 'i l'; grid-template-columns: auto 1fr; column-gap: 10px; align-items: center; border: 0; min-height: 0; }
+    .ef-list li + li { border: 0; }
+    .ef-list li :global(svg) { grid-area: i; width: 22px; height: 22px; }
+    .ef-list strong { grid-area: v; font-size: 18px; }
+    .ef-list span { grid-area: l; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  }
+  @media (prefers-reduced-motion: reduce) { .ef-flow { animation: none; stroke-dasharray: none; opacity: 0.8; } }
 </style>

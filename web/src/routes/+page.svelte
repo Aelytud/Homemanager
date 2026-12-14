@@ -1,11 +1,15 @@
 <script lang="ts">
+  import { CUSTOM_TEMPLATE } from '$lib/components/CustomCard.svelte';
+  import { setContext } from 'svelte';
   import {
     Button,
+    CodeEditor,
     Combobox,
     ConfirmDialog,
     DashboardGrid,
     Dialog,
     Icon,
+    Steps,
     Input,
     PageHeader,
     Select,
@@ -30,6 +34,7 @@
     getEnergy,
     getEntities,
     lastTab,
+    refreshEnergy,
     rememberTab,
     resetDashboard,
     saveDashboard
@@ -57,14 +62,15 @@
     { kind: 'rooms', label: 'All rooms', description: 'Every room as a big tile; tap one to open it', icon: 'home', w: 12, h: 5 },
     { kind: 'clock', label: 'Clock', description: 'Time, date and the temperature outside', icon: 'clock', w: 4, h: 3 },
     { kind: 'alerts', label: 'Needs attention', description: 'Open doors, unlocked locks, bad air, low batteries', icon: 'alert-triangle', w: 6, h: 3 },
-    { kind: 'area', label: 'Room', description: 'Temperature, humidity and every switch in one room', icon: 'sofa', w: 4, h: 4, needs: 'area' },
+    { kind: 'area', label: 'Room', description: 'One room as a tile: its lights on and off, tap to open it', icon: 'sofa', w: 3, h: 3, needs: 'area' },
     { kind: 'entity', label: 'Device', description: 'One light, switch, lock or sensor as a large tile', icon: 'lightbulb', w: 3, h: 2, needs: 'entity' },
     { kind: 'climate', label: 'Thermostat', description: 'Set the target temperature on a dial', icon: 'flame', w: 3, h: 5, needs: 'climate' },
     { kind: 'sensor_graph', label: 'Sensor history', description: 'The last 24 hours of a sensor as a chart', icon: 'chart-line', w: 4, h: 3, needs: 'sensor' },
     { kind: 'energy_flow', label: 'Energy flow', description: 'Solar, grid, battery and house power right now', icon: 'sun', w: 5, h: 5 },
     { kind: 'scenes', label: 'Scenes', description: 'One button per scene', icon: 'zap', w: 4, h: 2 },
     { kind: 'automations', label: 'Automations', description: 'Switch automations on and off, run them now', icon: 'sliders', w: 4, h: 4 },
-    { kind: 'activity', label: 'Recent activity', description: 'The last automation runs', icon: 'clock', w: 4, h: 4 }
+    { kind: 'activity', label: 'Recent activity', description: 'The last automation runs', icon: 'clock', w: 4, h: 4 },
+    { kind: 'custom', label: 'Custom code', description: 'Your own HTML, CSS and JavaScript in one block: fetch a page, draw anything', icon: 'terminal', w: 4, h: 4 }
   ];
 
   // --- Tabs ---------------------------------------------------------------------------------
@@ -148,6 +154,19 @@
     }
   });
 
+  // Custom cards save their code straight away, whether or not the layout is being edited.
+  setContext('hm-dashboard', {
+    save: async () => {
+      try {
+        const saved = await saveDashboard(tab, cards.map(toDto));
+        syncedAt = `${saved.dashboardId}@${saved.updatedAt}`;
+        pushToast({ title: 'Card saved', tone: 'success' });
+      } catch (err) {
+        pushToast({ title: `Could not save: ${errorMessage(err)}`, tone: 'danger' });
+      }
+    }
+  });
+
   function startEdit(): void {
     before = structuredClone($state.snapshot(cards)) as HomeCardItem[];
     dirty = false;
@@ -195,6 +214,7 @@
   let pickArea = $state('');
   let pickEntity = $state<string | null>(null);
   let pickTitle = $state('');
+  let pickCode = $state(CUSTOM_TEMPLATE);
 
   const entityOptions = $derived(
     entities
@@ -229,6 +249,7 @@
     if (!pick) return {};
     if (pick.needs === 'area') return { areaId: pickArea };
     if (pick.needs) return { entityId: pickEntity ?? sampleConfig(pick).entityId };
+    if (pick.kind === 'custom') return { code: pickCode };
     return {};
   });
   const pickPreviewTitle = $derived(
@@ -255,6 +276,7 @@
       config.entityId = pickEntity;
       title = pickTitle.trim() || (entities.find((e) => e.id === pickEntity)?.name ?? title);
     }
+    if (pick.kind === 'custom') config.code = pickCode;
     const id = `w-${pick.kind}-${Date.now().toString(36)}`;
     cards = [...cards, fromDto({ id, kind: pick.kind, title, span: pick.w, config: { ...config, w: pick.w, h: pick.h } })];
     dirty = true;
@@ -272,7 +294,18 @@
   const lightsOn = $derived(entities.filter((e) => e.domain === 'light' && e.state === 'on'));
   const openings = $derived(entities.filter((e) => e.domain === 'binary_sensor' && String(e.attributes.device_class ?? '').includes('door') && e.state === 'on'));
   const unlocked = $derived(entities.filter((e) => e.domain === 'lock' && e.state !== 'locked'));
-  const insideTemp = $derived(entities.find((e) => e.id === 'sensor.living_temp') ?? entities.find((e) => e.unit === '°C' && e.domain === 'sensor'));
+  const insideTemp = $derived(
+    entities.find((e) => e.unit === '°C' && e.domain === 'sensor' && !e.id.includes('outside')) ??
+      entities.find((e) => e.unit === '°C' && e.domain === 'sensor')
+  );
+
+  $effect(() => {
+    if (!session.can('energy.read')) return;
+    const t = setInterval(() => {
+      void refreshEnergy('day');
+    }, 30_000);
+    return () => clearInterval(t);
+  });
 
   const chips = $derived(
     [
@@ -319,10 +352,7 @@
 
     <nav class="home-chips" aria-label="At a glance">
       {#each chips as c (c.text)}
-        <a class="home-chip" class:is-warn={c.warn} href={c.href}>
-          <Icon name={c.icon} size={16} />
-          <span>{c.text}</span>
-        </a>
+        <a class="home-chip" class:is-warn={c.warn} href={c.href}>{c.text}</a>
       {/each}
     </nav>
 
@@ -354,6 +384,7 @@
 </div>
 
 <Dialog bind:open={addOpen} title={pick ? `Add ${pick.label.toLowerCase()}` : 'Add a card'} description={pick ? pick.description : 'Each card shows your own data. Pick one to set it up.'} maxWidth={pick ? '880px' : '1040px'} onclose={() => (pick = null)}>
+  <div class="add-steps"><Steps numbered items={[{ label: 'Choose a card' }, { label: 'Set it up' }]} current={pick ? 1 : 0} onselect={() => (pick = null)} /></div>
   {#if !pick}
     <ul class="add-grid">
       {#each CATALOG as entry (entry.kind)}
@@ -376,6 +407,7 @@
           {#if !pickEntity}<p class="add-note">The preview shows an example until you pick one.</p>{/if}
         {/if}
         <Input label="Title" optional placeholder={pick.label} bind:value={pickTitle} />
+        {#if pick.kind === 'custom'}<CodeEditor bind:value={pickCode} language="text" label="Code" height="300px" />{/if}
         <p class="add-note">It goes at the end of your dashboard, {pick.w} columns wide. You can move and resize it afterwards.</p>
       </div>
       <div class="add-live" aria-label="Preview">
@@ -386,7 +418,7 @@
   {/if}
   {#snippet footer()}
     {#if pick}
-      <Button variant="ghost" onclick={() => (pick = null)}>Back</Button>
+      <button type="button" class="u-flow-link add-back" onclick={() => (pick = null)}><Icon name="chevron-left" size={14} />Choose another card</button>
       <Button variant="primary" disabled={(pick.needs === 'area' && !pickArea) || (!!pick.needs && pick.needs !== 'area' && !pickEntity)} onclick={addCard}>Add to dashboard</Button>
     {:else}
       <Button variant="ghost" onclick={() => (addOpen = false)}>Close</Button>
@@ -426,11 +458,13 @@
 
 <style>
   .home-body { display: flex; flex-direction: column; gap: var(--space-4); padding: 0 var(--space-6) var(--space-8); }
-  .home-chips { display: flex; flex-wrap: wrap; gap: var(--space-2); }
-  .home-chip { display: inline-flex; align-items: center; gap: var(--space-2); height: 32px; padding: 0 var(--space-3); border-radius: 999px; background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--ink); font-size: 13px; font-weight: 500; text-decoration: none; }
-  .home-chip:hover { background: var(--bg-200); }
-  .home-chip :global(.u-icon) { color: var(--ink-muted); }
-  .home-chip.is-warn :global(.u-icon) { color: var(--warning); }
+  /* At a glance: a line of plain links, warnings in colour; no capsules. */
+  .home-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 0; font-size: 14px; line-height: 22px; }
+  .home-chip { color: var(--ink-muted); text-decoration: none; font-variant-numeric: tabular-nums; }
+  .home-chip + .home-chip::before { content: "·"; margin: 0 10px; color: var(--ink-subtle); }
+  .home-chip:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+  .home-chip.is-warn { color: var(--warning); }
+  .home-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
   .home-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
   .home-tab { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 16px; border: 0; border-radius: 18px; background: none; color: var(--ink-muted); font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; transition: background-color 120ms ease, color 120ms ease; }
   .home-tab:hover:not(:disabled) { background: var(--bg-100); color: var(--ink); }
@@ -443,6 +477,8 @@
   .home-empty strong { color: var(--ink); }
   .home-hint { margin: 0; color: var(--ink-muted); font-size: 13px; }
   .add-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: var(--space-3); }
+  .add-steps { margin-bottom: var(--space-4); }
+  .add-back { margin-right: auto; }
   .add-tile { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 8px 8px 12px; border: 0; border-radius: var(--radius-lg); background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: background-color 120ms ease; }
   .add-tile:hover { background: var(--bg-200); }
   .add-tile:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

@@ -468,9 +468,15 @@ impl CommandExecutor for BridgeManager {
 mod tests {
     use serde_json::json;
 
-    use crate::esphome::{build_connect_request, build_hello_request, decode_varint};
+    use crate::esphome::{
+        build_connect_request, build_esphome_command_frame, build_hello_request, decode_varint,
+    };
     use crate::matter::parse_matter_entities;
-    use crate::zigbee_mqtt::{parse_ha_discovery, parse_z2m_exposes};
+    use crate::zigbee_mqtt::{
+        build_z2m_command_payload, normalize_z2m_brightness, normalize_z2m_state_attrs,
+        parse_ha_discovery, parse_z2m_exposes,
+    };
+    use homemanager_core::model::{Domain, EntityCommand};
 
     #[test]
     fn parses_matter_cluster_attributes() {
@@ -484,6 +490,34 @@ mod tests {
         assert_eq!(res.len(), 1);
         assert_eq!(res[0].0.state, "on");
         assert!(res[0].0.capabilities.contains(&"brightness".to_string()));
+    }
+
+    #[test]
+    fn parses_matter_thermostat_and_cover_clusters() {
+        let attrs = serde_json::from_value::<serde_json::Map<String, serde_json::Value>>(json!({
+            "1/513/0": 2150,
+            "1/513/18": 2250,
+            "1/513/28": 4,
+            "1/513/41": 1,
+            "2/258/14": 2500
+        }))
+        .unwrap();
+        let res = parse_matter_entities(7, "matter_7", "Living", &attrs);
+        assert_eq!(res.len(), 2);
+        let climate = res
+            .iter()
+            .find(|(e, _)| e.domain == Domain::Climate)
+            .unwrap();
+        assert_eq!(climate.0.state, "heat");
+        assert_eq!(climate.0.numeric_value, Some(21.5));
+        assert_eq!(climate.0.attributes["target"], json!(22.5));
+        assert_eq!(climate.0.attributes["current"], json!(21.5));
+        assert_eq!(climate.0.attributes["action"], json!("Heating"));
+
+        let cover = res.iter().find(|(e, _)| e.domain == Domain::Cover).unwrap();
+        assert_eq!(cover.0.state, "open");
+        assert_eq!(cover.0.numeric_value, Some(75.0));
+        assert_eq!(cover.0.attributes["position"], json!(75.0));
     }
 
     #[test]
@@ -516,6 +550,41 @@ mod tests {
     }
 
     #[test]
+    fn normalizes_z2m_state_and_commands() {
+        assert!((normalize_z2m_brightness(127.0) - 50.0).abs() < f64::EPSILON);
+        let attrs = normalize_z2m_state_attrs(&json!({
+            "brightness": 254,
+            "current_heating_setpoint": 21.5,
+            "local_temperature": 20.0,
+            "running_state": "heat"
+        }));
+        assert_eq!(attrs["brightness"], json!(100.0));
+        assert_eq!(attrs["target"], json!(21.5));
+        assert_eq!(attrs["current"], json!(20.0));
+        assert_eq!(attrs["action"], json!("Heating"));
+
+        let temp_cmd = EntityCommand {
+            entity_id: "climate.living".to_string(),
+            action: "set_temperature".to_string(),
+            params: json!({ "temperature": 22.0 }),
+        };
+        assert_eq!(
+            build_z2m_command_payload(&temp_cmd).unwrap(),
+            json!({ "current_heating_setpoint": 22.0 })
+        );
+
+        let pos_cmd = EntityCommand {
+            entity_id: "cover.blinds".to_string(),
+            action: "set_position".to_string(),
+            params: json!({ "position": 60 }),
+        };
+        assert_eq!(
+            build_z2m_command_payload(&pos_cmd).unwrap(),
+            json!({ "position": 60.0 })
+        );
+    }
+
+    #[test]
     fn encodes_esphome_frames_with_valid_varint() {
         let hello = build_hello_request("homemanager");
         assert_eq!(hello[0], 0x00);
@@ -527,5 +596,30 @@ mod tests {
 
         let conn = build_connect_request("secret");
         assert_eq!(conn[0], 0x00);
+
+        let dim_cmd = EntityCommand {
+            entity_id: "light.esp_desk".to_string(),
+            action: "set_brightness".to_string(),
+            params: json!({ "brightness": 50 }),
+        };
+        let (frame, next_on) =
+            build_esphome_command_frame(42, Domain::Light, &dim_cmd, false).unwrap();
+        assert_eq!(next_on, Some(true));
+        let mut f_idx = 1;
+        let f_len = decode_varint(&frame, &mut f_idx).unwrap();
+        let f_type = decode_varint(&frame, &mut f_idx).unwrap();
+        assert_eq!(f_type, 32);
+        assert_eq!(frame.len() - f_idx, usize::try_from(f_len).unwrap());
+
+        let temp_cmd = EntityCommand {
+            entity_id: "climate.esp_room".to_string(),
+            action: "set_temperature".to_string(),
+            params: json!({ "temperature": 21.5 }),
+        };
+        let (c_frame, _) =
+            build_esphome_command_frame(99, Domain::Climate, &temp_cmd, false).unwrap();
+        let mut c_idx = 1;
+        let _ = decode_varint(&c_frame, &mut c_idx).unwrap();
+        assert_eq!(decode_varint(&c_frame, &mut c_idx).unwrap(), 48);
     }
 }

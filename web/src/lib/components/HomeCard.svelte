@@ -27,13 +27,14 @@
    * one tap per action, a room opens into a full sheet. The same card renders in the app
    * and on the display; only the surrounding colours and sizes differ.
    */
-  import { Icon, Switch, errorMessage, pushToast } from '@aelytud/kronos-ui';
+  import { Button, CodeEditor, Dialog, Icon, Switch } from '@aelytud/kronos-ui';
+  import { getContext } from 'svelte';
+  import CustomCard from './CustomCard.svelte';
   import EnergyFlow from './EnergyFlow.svelte';
   import TrendChart from './TrendChart.svelte';
   import { api } from '$lib/api/client.js';
-  import { entityIcon, isControllable, isOn, stateText, stateTone } from '$lib/entity.js';
+  import { entityIcon, formatRunDetail, formatRunStatus, isControllable, isRunError, stateText } from '$lib/entity.js';
   import {
-    activateScene,
     getAreas,
     getAutomations,
     getEnergy,
@@ -45,10 +46,11 @@
   } from '$lib/state/home.svelte.js';
   import { session } from '$lib/state/session.svelte.js';
   import type { AreaItem } from '$lib/types/homemanager.js';
-  import { flip, flipRoomLights, roomFacts, run } from '$lib/tiles/actions.js';
+  import { run } from '$lib/tiles/actions.js';
   import DeviceTile from '$lib/tiles/DeviceTile.svelte';
   import RoomSheet from '$lib/tiles/RoomSheet.svelte';
   import RoomTile from '$lib/tiles/RoomTile.svelte';
+  import SceneButton from '$lib/tiles/SceneButton.svelte';
   import TempStepper from '$lib/tiles/TempStepper.svelte';
 
   interface Props {
@@ -65,7 +67,6 @@
     entities.find((e) => e.id === card.config.entityId) ?? (kind === 'climate' && !card.config.entityId ? (entities.find((e) => e.domain === 'climate') ?? null) : null)
   );
   const area = $derived(areas.find((a) => a.id === card.config.areaId) ?? null);
-  const facts = $derived(area ? roomFacts(area.id) : null);
 
   let sheet = $state<AreaItem | null>(null);
   let now = $state(new Date());
@@ -77,13 +78,27 @@
 
   // History for sensor graphs.
   let history = $state<{ labels: string[]; values: number[] }>({ labels: [], values: [] });
+  let historyState = $state<'loading' | 'ready' | 'error'>('loading');
   $effect(() => {
     if (kind !== 'sensor_graph' || !card.config.entityId) return;
+    let cancelled = false;
     const id = String(card.config.entityId);
+    historyState = 'loading';
     void api
       .get<{ points: { recordedAt: string; numericValue?: number | null }[] }>(`/api/v1/entities/${encodeURIComponent(id)}/history?range=24h`)
-      .then((r) => (history = { labels: r.points.map((p) => p.recordedAt.slice(11, 16)), values: r.points.map((p) => p.numericValue ?? 0) }))
-      .catch(() => (history = { labels: [], values: [] }));
+      .then((r) => {
+        if (cancelled) return;
+        history = { labels: r.points.map((p) => p.recordedAt.slice(11, 16)), values: r.points.map((p) => p.numericValue ?? 0) };
+        historyState = 'ready';
+      })
+      .catch(() => {
+        if (cancelled) return;
+        history = { labels: [], values: [] };
+        historyState = 'error';
+      });
+    return () => {
+      cancelled = true;
+    };
   });
 
   const alerts = $derived(
@@ -101,17 +116,55 @@
       }))
   );
 
-  async function scene(id: string): Promise<void> {
-    try {
-      await activateScene(id);
-    } catch (err) {
-      pushToast({ title: errorMessage(err), tone: 'danger' });
-    }
-  }
-
   const items = $derived(
     kind === 'controls' ? entities.filter(isControllable) : kind === 'sensors' ? entities.filter((e) => !isControllable(e) && e.domain !== 'climate') : []
   );
+
+  // Cards never scroll: lists show as many whole rows as fit, scenes as many buttons as fit,
+  // and a "+ N more" link says what is left.
+  let listH = $state(0);
+  let sceneW = $state(0);
+  let sceneH = $state(0);
+  const ROW = 40;
+  const fitRows = (n: number) => Math.max(1, Math.min(n, Math.floor((listH + 1) / ROW) || n));
+  let roomW = $state(0);
+  let roomH = $state(0);
+  /** Columns and rows for n tiles of at least minW × minH in w × h; as many as fit are shown. */
+  function fitGrid(n: number, w: number, h: number, minW: number, minH: number, gap = 12) {
+    if (!w || !h || !n) return { cols: Math.max(1, Math.min(n, 4)), rows: 1, shown: n };
+    const maxRows = Math.max(1, Math.floor((h + gap) / (minH + gap)));
+    const maxCols = Math.max(1, Math.floor((w + gap) / (minW + gap)));
+    const rows = Math.min(maxRows, Math.ceil(n / maxCols));
+    const cols = Math.min(maxCols, Math.ceil(n / rows));
+    return { cols, rows, shown: Math.min(n, cols * rows) };
+  }
+  const roomGrid = $derived(fitGrid(areas.length, roomW, roomH, 150, 96));
+  const autoAll = $derived(getAutomations());
+  const autoShown = $derived(fitRows(autoAll.length) < autoAll.length ? fitRows(autoAll.length) - 1 : autoAll.length);
+  const sceneGrid = $derived.by(() => {
+    const n = getScenes().length;
+    if (!sceneW || !sceneH || !n) return { cols: Math.max(1, n), rows: 1, shown: n };
+    const rows = Math.max(1, Math.floor((sceneH + 12) / (52 + 12)));
+    const maxCols = Math.max(1, Math.floor((sceneW + 12) / (96 + 12)));
+    // Fewest rows that hold everything, else fill what fits.
+    const needRows = Math.min(rows, Math.ceil(n / maxCols));
+    const cols = Math.min(maxCols, Math.ceil(n / needRows));
+    return { cols, rows: needRows, shown: Math.min(n, cols * needRows) };
+  });
+
+  // Custom cards: edit the code in place; the page saves the dashboard when you press Save.
+  const dash = getContext<{ save: () => Promise<void> } | undefined>('hm-dashboard');
+  let codeOpen = $state(false);
+  let draft = $state('');
+  function editCode(): void {
+    draft = String(card.config.code ?? '');
+    codeOpen = true;
+  }
+  async function saveCode(): Promise<void> {
+    card.config = { ...card.config, code: draft };
+    codeOpen = false;
+    await dash?.save();
+  }
 </script>
 
 {#snippet head(title: string, aside?: string, href?: string)}
@@ -121,43 +174,54 @@
   </header>
 {/snippet}
 
-{#if kind === 'entity' && target}
-  <DeviceTile entity={target} showArea fill />
-{:else if kind === 'area' && area && facts}
-  <section class="hc" class:is-lit={facts.lit.length > 0}>
-    <header class="hc-head">
-      <button type="button" class="hc-title is-btn" onclick={() => (sheet = area)}>{card.title || area.name}<Icon name="chevron-right" size={14} /></button>
-      <span class="hc-aside">{[facts.temp ? stateText(facts.temp) : null, facts.humidity ? stateText(facts.humidity) : null].filter(Boolean).join(' · ')}</span>
-      {#if facts.lights.length}
-        <button type="button" class="hc-round" aria-label={facts.lit.length ? `Turn off lights in ${area.name}` : `Turn on lights in ${area.name}`} aria-pressed={facts.lit.length > 0} onclick={() => flipRoomLights(area.id)}><Icon name="lightbulb" size={18} /></button>
-      {/if}
-    </header>
-    <div class="hc-mini">
-      {#each entities.filter((e) => e.areaId === area.id && e !== facts.temp && e !== facts.humidity) as e (e.id)}
-        {@const on = isOn(e)}
-        {#if isControllable(e)}
-          <button type="button" class="hc-chip" class:is-on={on} aria-pressed={on} style:--hue={typeof e.attributes.hue === 'number' ? e.attributes.hue : null} onclick={() => flip(e)}>
-            <span class="hc-chip-ic"><Icon name={entityIcon(e)} size={18} /></span>
-            <span class="hc-chip-t"><strong>{e.name}</strong><em>{stateText(e)}</em></span>
-          </button>
-        {:else}
-          <div class="hc-chip is-read" class:is-warn={stateTone(e) === 'warning'}>
-            <span class="hc-chip-ic"><Icon name={entityIcon(e)} size={18} /></span>
-            <span class="hc-chip-t"><strong>{e.name}</strong><em>{stateText(e)}</em></span>
-          </div>
-        {/if}
-      {:else}
-        <p class="hc-empty">No devices in this room yet.</p>
-      {/each}
-    </div>
-  </section>
-{:else if kind === 'climate' && target}
+{#if kind === 'custom'}
   <section class="hc">
-    {@render head(card.title || target.name, String(target.attributes.action ?? target.state))}
-    <div class="hc-climate">
-      <p class="hc-now">Now <strong>{target.numericValue?.toFixed(1) ?? '–'}°</strong></p>
-      <TempStepper entity={target} size={Math.max(48, Math.min(72, h * 11))} />
+    <header class="hc-head">
+      <span class="hc-title">{card.title}</span>
+      {#if dash}<button type="button" class="hc-code" aria-label="Edit code of {card.title}" onclick={editCode}><Icon name="pencil" size={14} /></button>{/if}
+    </header>
+    <div class="hc-grow hc-custom"><CustomCard code={String(card.config.code ?? '')} title={card.title} /></div>
+  </section>
+  <Dialog bind:open={codeOpen} title="Edit {card.title}" description="One file: HTML with &lt;style&gt; and &lt;script&gt;. It runs in a sandbox; homemanager.on(cb) gives live device states, homemanager.call(id, action) sends commands." maxWidth="1100px">
+    <div class="hc-code-edit">
+      <CodeEditor bind:value={draft} language="text" label="Code" height="440px" onsave={() => void saveCode()} />
+      <div class="hc-code-prev"><span>Preview</span><div class="hc-code-frame"><CustomCard code={draft} title="Preview" /></div></div>
     </div>
+    {#snippet footer()}
+      <Button variant="ghost" onclick={() => (codeOpen = false)}>Cancel</Button>
+      <Button variant="primary" onclick={() => void saveCode()}>Save</Button>
+    {/snippet}
+  </Dialog>
+{:else if kind === 'entity'}
+  {#if target}
+    <DeviceTile entity={target} showArea fill />
+  {:else}
+    <section class="hc">
+      {@render head(card.title)}
+      <p class="hc-empty">{card.config.entityId ? `The device ${card.config.entityId} is gone. Remove this card or pick another.` : 'Pick a device in Edit dashboard.'}</p>
+    </section>
+  {/if}
+{:else if kind === 'area'}
+  {#if area}
+    <!-- A room is one tile: its devices are placed as their own cards, never listed inside. -->
+    <RoomTile {area} onopen={(x) => (sheet = x)} />
+  {:else}
+    <section class="hc">
+      {@render head(card.title)}
+      <p class="hc-empty">Room not found. Remove this card or pick another.</p>
+    </section>
+  {/if}
+{:else if kind === 'climate'}
+  <section class="hc">
+    {#if target}
+      {@render head(card.title || target.name, String(target.attributes.action ?? target.state))}
+      <div class="hc-climate">
+        <TempStepper entity={target} size={Math.max(48, Math.min(72, h * 11))} />
+      </div>
+    {:else}
+      {@render head(card.title || 'Climate')}
+      <p class="hc-empty">No thermostat paired yet.</p>
+    {/if}
   </section>
 {:else if kind === 'energy_flow'}
   {@const energy = getEnergy()}
@@ -167,16 +231,16 @@
   </section>
 {:else if kind === 'scenes'}
   <section class="hc is-plain">
-    <div class="hc-scenes">
-      {#each getScenes() as s (s.id)}
-        <button type="button" class="hc-scene" disabled={!session.can('scenes.activate') && !session.can('devices.control')} onclick={() => void scene(s.id)}>{s.name}</button>
+    <div class="hc-scenes" bind:clientWidth={sceneW} bind:clientHeight={sceneH} style:grid-template-columns="repeat({sceneGrid.cols}, minmax(0, 1fr))" style:grid-template-rows="repeat({sceneGrid.rows}, minmax(0, 1fr))">
+      {#each getScenes().slice(0, sceneGrid.shown) as s (s.id)}
+        <div class="hc-scene"><SceneButton scene={s} disabled={!session.can('automations.trigger')} /></div>
       {/each}
     </div>
   </section>
 {:else if kind === 'rooms'}
   <section class="hc is-plain">
-    <div class="hc-rooms">
-      {#each areas as a (a.id)}<RoomTile area={a} onopen={(x) => (sheet = x)} />{/each}
+    <div class="hc-rooms" bind:clientWidth={roomW} bind:clientHeight={roomH} style:grid-template-columns="repeat({roomGrid.cols}, minmax(0, 1fr))" style:grid-template-rows="repeat({roomGrid.rows}, minmax(0, 1fr))">
+      {#each areas.slice(0, roomGrid.shown) as a (a.id)}<RoomTile area={a} onopen={(x) => (sheet = x)} />{/each}
     </div>
   </section>
 {:else if kind === 'clock'}
@@ -193,7 +257,7 @@
           <li>
             <span class="hc-alert-ic"><Icon name={entityIcon(a.e)} size={18} /></span>
             <span>{a.text}</span>
-            {#if a.e.domain === 'lock'}<button type="button" class="hc-small" onclick={() => void run(a.e, 'lock')}>Lock</button>{/if}
+            {#if a.e.domain === 'lock'}<button type="button" class="hc-small" disabled={!session.can('devices.control')} onclick={() => void run(a.e, 'lock')}>Lock</button>{/if}
           </li>
         {/each}
       </ul>
@@ -201,37 +265,47 @@
       <p class="hc-calm"><Icon name="check-circle" size={20} />All doors closed and locked. Nothing needs you.</p>
     {/if}
   </section>
-{:else if kind === 'sensor_graph' && target}
+{:else if kind === 'sensor_graph'}
   <section class="hc">
-    {@render head(card.title || target.name, stateText(target))}
-    {#if history.values.length}
-      <div class="hc-grow"><TrendChart label={card.title} values={history.values} labels={history.labels} unit={target.unit ?? ''} threshold={target.id.includes('co2') ? 1000 : undefined} /></div>
+    {#if target}
+      {@render head(card.title || target.name, stateText(target))}
+      {#if history.values.length}
+        <div class="hc-grow"><TrendChart label={card.title} values={history.values} labels={history.labels} unit={target.unit ?? ''} threshold={target.id.includes('co2') ? 1000 : undefined} /></div>
+      {:else if historyState === 'error'}
+        <p class="hc-empty">Could not load history.</p>
+      {:else if historyState === 'ready'}
+        <p class="hc-empty">No history recorded yet.</p>
+      {:else}
+        <p class="hc-empty">Loading history…</p>
+      {/if}
     {:else}
-      <p class="hc-empty">Loading history…</p>
+      {@render head(card.title)}
+      <p class="hc-empty">{card.config.entityId ? `The sensor ${card.config.entityId} is gone. Remove this card or pick another.` : 'Pick a sensor in Edit dashboard.'}</p>
     {/if}
   </section>
 {:else if kind === 'automations'}
   <section class="hc">
     {@render head(card.title, undefined, '/automations')}
-    <ul class="hc-list">
-      {#each getAutomations() as a (a.id)}
+    <ul class="hc-list" bind:clientHeight={listH}>
+      {#each autoAll.slice(0, Math.max(1, autoShown)) as a (a.id)}
         <li>
           <span class="hc-list-name">{a.name}</span>
           <button type="button" class="hc-small" disabled={!session.can('automations.trigger')} onclick={() => void triggerAutomation(a.id)}>Run</button>
-          <Switch label={a.name} hideLabel checked={a.enabled} disabled={!session.can('automations.manage')} onchange={(on) => void toggleAutomation(a.id, on)} />
+          <Switch label={a.name} hideLabel checked={a.enabled} disabled={!session.can('automations.trigger')} onchange={(on) => void toggleAutomation(a.id, on)} />
         </li>
       {/each}
+      {#if autoShown < autoAll.length}<li class="hc-more"><a href="/automations">+ {autoAll.length - Math.max(1, autoShown)} more</a></li>{/if}
     </ul>
   </section>
 {:else if kind === 'activity'}
   <section class="hc">
     {@render head(card.title, undefined, '/logs')}
-    <ul class="hc-list">
-      {#each getRuns().slice(0, 8) as r (r.id)}
+    <ul class="hc-list" bind:clientHeight={listH}>
+      {#each getRuns().slice(0, fitRows(8)) as r (r.id)}
         <li>
           <span class="hc-list-time">{new Date(r.executedAt).toTimeString().slice(0, 5)}</span>
-          <span class="hc-list-name">{r.automationName}<em>{r.detail}</em></span>
-          {#if r.status === 'failed'}<span class="hc-bad">failed</span>{/if}
+          <span class="hc-list-name">{r.automationName}<em>{formatRunDetail(r.detail)}</em></span>
+          {#if isRunError(r.status)}<span class="hc-bad">{formatRunStatus(r.status)}</span>{/if}
         </li>
       {/each}
     </ul>
@@ -265,45 +339,33 @@
   span.hc-title { cursor: default; }
   .hc-title :global(svg) { color: var(--ink-subtle); }
   .hc-title:hover :global(svg) { color: var(--ink); }
-  .hc-title:focus-visible, .hc-round:focus-visible, .hc-chip:focus-visible, .hc-scene:focus-visible, .hc-small:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+  .hc-title:focus-visible, .hc-small:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
   .hc-aside { margin-left: auto; font-size: 14px; color: var(--ink-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .hc-round { display: grid; place-items: center; flex: none; width: 38px; height: 38px; border: 0; border-radius: 50%; background: var(--tile-well, var(--bg-200)); color: var(--ink-muted); cursor: pointer; }
-  .hc-aside + .hc-round { margin-left: 0; }
-  .hc-head > .hc-round:nth-child(2) { margin-left: auto; }
-  .hc.is-lit .hc-round { background: color-mix(in srgb, var(--warning) 25%, transparent); color: color-mix(in srgb, var(--warning) 80%, var(--ink)); }
-  .hc-grow { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: center; }
+  .hc-custom { justify-content: stretch; }
+  .hc-code { margin-left: auto; display: grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 8px; background: none; color: var(--ink-muted); cursor: pointer; opacity: 0; transition: opacity 140ms ease, background-color 140ms ease; }
+  .hc:hover .hc-code, .hc-code:focus-visible { opacity: 1; }
+  .hc-code:hover { background: var(--bg-200); color: var(--ink); }
+  .hc-code-edit { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 16px; }
+  .hc-code-prev { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--ink-muted); }
+  .hc-code-frame { display: flex; flex: 1; min-height: 240px; padding: 16px; border-radius: 16px; background: var(--tile-bg, var(--bg-100)); box-shadow: inset 0 0 0 1px var(--line); }
+  .hc-grow { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: safe center; }
   .hc-grow > :global(*) { width: 100%; }
   .hc-empty { margin: 0; color: var(--ink-muted); font-size: 14px; }
 
-  /* Room card: devices as small pills that switch on tap */
-  .hc-mini { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; overflow-y: auto; min-height: 0; }
-  .hc-chip { display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 8px 10px; border: 0; border-radius: 14px; background: var(--tile-well, var(--bg-200)); color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: background-color 160ms ease; }
-  .hc-chip.is-read { cursor: default; background: none; box-shadow: inset 0 0 0 1px var(--line); }
-  .hc-chip.is-on { background: color-mix(in srgb, hsl(var(--hue, 38) 90% 55%) 18%, var(--tile-bg, var(--bg-100))); }
-  .hc-chip-ic { display: grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 50%; background: var(--tile-bg, var(--bg-100)); color: var(--ink-muted); }
-  .hc-chip.is-on .hc-chip-ic { color: hsl(var(--hue, 38) 85% 45%); }
-  .hc-chip.is-warn .hc-chip-t em { color: var(--warning); }
-  .hc-chip-t { display: flex; flex-direction: column; min-width: 0; }
-  .hc-chip-t strong { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .hc-chip-t em { font-style: normal; font-size: 12px; color: var(--ink-muted); }
 
-  .hc-climate { display: flex; flex-direction: column; justify-content: center; gap: 16px; flex: 1; }
-  .hc-now { margin: 0; font-size: 14px; color: var(--ink-muted); }
-  .hc-now strong { color: var(--ink); font-weight: 600; }
+  .hc-climate { container-type: size; min-height: 0; display: flex; flex-direction: column; justify-content: center; gap: 16px; flex: 1; }
 
-  .hc-scenes { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); grid-auto-rows: 1fr; gap: 12px; height: 100%; }
-  .hc-scene { min-height: 64px; border: 0; border-radius: var(--tile-radius, 20px); background: var(--tile-bg, var(--bg-100)); color: var(--ink); font: inherit; font-size: var(--tile-name, 16px); font-weight: 500; cursor: pointer; transition: background-color 120ms ease, transform 120ms ease; }
-  .hc-scene:hover { background: var(--tile-well, var(--bg-200)); }
-  .hc-scene:active { transform: scale(0.98); }
-  .hc-scene:disabled { opacity: 0.5; cursor: not-allowed; }
+  .hc-scenes { display: grid; gap: 12px; height: 100%; min-height: 0; overflow: hidden; }
+  .hc-scene { container-type: size; min-width: 0; min-height: 0; }
 
-  .hc-rooms { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); grid-auto-rows: minmax(140px, 1fr); gap: 12px; height: 100%; }
+  .hc-rooms { display: grid; gap: 12px; height: 100%; min-height: 0; overflow: hidden; }
+  .hc-rooms > :global(*) { min-width: 0; min-height: 0; }
 
-  .hc-clock { justify-content: center; gap: 6px; }
-  .hc-time { font-size: var(--clock-size, 76px); font-weight: 200; line-height: 1; letter-spacing: -0.045em; font-variant-numeric: tabular-nums; }
-  .hc-date { font-size: 17px; color: var(--ink-muted); }
+  .hc-clock { container-type: size; justify-content: center; gap: 6px; }
+  .hc-time { font-size: clamp(22px, min(19cqi, 48cqh), 132px); font-weight: 300; line-height: 1; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .hc-date { font-size: clamp(12px, min(4.6cqi, 12cqh), 18px); color: var(--ink-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-  .hc-alerts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
+  .hc-alerts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; overflow: hidden; min-height: 0; }
   .hc-alerts li { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 10px; border-radius: 14px; background: color-mix(in srgb, var(--warning) 14%, var(--tile-bg, var(--bg-100))); font-size: 15px; }
   .hc-alerts li > span:nth-child(2) { flex: 1; }
   .hc-alert-ic { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: color-mix(in srgb, var(--warning) 22%, transparent); color: var(--warning); }
@@ -314,14 +376,17 @@
   .hc-alerts .hc-small { background: var(--ink); color: var(--bg-000); }
   .hc-small:disabled { opacity: 0.5; cursor: not-allowed; }
 
-  .hc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; overflow-y: auto; min-height: 0; }
-  .hc-list li { display: flex; align-items: center; gap: 10px; min-height: 48px; }
+  .hc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; flex: 1; overflow: hidden; min-height: 0; }
+  .hc-list li { display: flex; align-items: center; gap: 10px; flex: none; height: 40px; }
+  .hc-more { font-size: 13px; }
+  .hc-more a { color: var(--ink-muted); text-decoration: none; }
+  .hc-more a:hover { color: var(--ink); }
   .hc-list li + li { border-top: 1px solid var(--line); }
-  .hc-list-name { display: flex; flex-direction: column; flex: 1; min-width: 0; font-size: 14px; font-weight: 500; }
+  .hc-list-name { display: flex; flex-direction: column; flex: 1; min-width: 0; font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .hc-list-name em { font-style: normal; font-weight: 400; font-size: 12px; color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .hc-list-time { width: 44px; flex: none; font-size: 13px; color: var(--ink-subtle); font-variant-numeric: tabular-nums; }
   .hc-bad { font-size: 12px; color: var(--danger); }
 
-  .hc-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; overflow-y: auto; min-height: 0; --tile-bg: var(--tile-well, var(--bg-200)); --tile-well: var(--bg-100); }
+  .hc-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; overflow: hidden; min-height: 0; grid-auto-rows: minmax(120px, 1fr); --tile-bg: var(--tile-well, var(--bg-200)); --tile-well: var(--bg-100); }
   .hc-big { margin: 0; font-size: 28px; font-weight: 300; }
 </style>

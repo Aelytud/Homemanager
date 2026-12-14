@@ -428,23 +428,85 @@ impl ZigbeeMqttBridge {
             self.persist_device(ctx, &dev).await;
         }
 
+        let attrs = normalize_z2m_state_attrs(state_obj);
+        let brightness_pct = attrs.get("brightness").and_then(Value::as_f64);
+        let pos_pct = attrs.get("position").and_then(Value::as_f64);
+
         if let Some(state_str) = state_obj.get("state").and_then(|v| v.as_str()) {
             let norm = state_str.to_lowercase();
-            let brightness_pct = state_obj
-                .get("brightness")
-                .and_then(Value::as_f64)
-                .map(|b| (b / 254.0 * 100.0).round());
-            for prefix in ["light", "switch", "cover", "lock", "climate"] {
-                let id = format!("{prefix}.{slug}");
+            self.record_state_update(
+                ctx,
+                &format!("light.{slug}"),
+                norm.clone(),
+                brightness_pct,
+                Some(attrs.clone()),
+            )
+            .await;
+            for prefix in ["switch", "lock"] {
                 self.record_state_update(
                     ctx,
-                    &id,
+                    &format!("{prefix}.{slug}"),
                     norm.clone(),
-                    brightness_pct,
-                    Some(state_obj.clone()),
+                    None,
+                    Some(attrs.clone()),
                 )
                 .await;
             }
+            let cover_state = match norm.as_str() {
+                "close" | "closed" => "closed".to_string(),
+                "open" => "open".to_string(),
+                _ if pos_pct.is_some_and(|p| p > 0.0) => "open".to_string(),
+                _ => norm.clone(),
+            };
+            self.record_state_update(
+                ctx,
+                &format!("cover.{slug}"),
+                cover_state,
+                pos_pct,
+                Some(attrs.clone()),
+            )
+            .await;
+        } else if let Some(pos) = pos_pct {
+            let cover_state = if pos > 0.0 { "open" } else { "closed" }.to_string();
+            self.record_state_update(
+                ctx,
+                &format!("cover.{slug}"),
+                cover_state,
+                Some(pos),
+                Some(attrs.clone()),
+            )
+            .await;
+        }
+
+        let climate_id = format!("climate.{slug}");
+        let climate_target = attrs.get("target").and_then(Value::as_f64);
+        let climate_current = attrs.get("current").and_then(Value::as_f64);
+        let climate_mode = state_obj
+            .get("system_mode")
+            .or_else(|| state_obj.get("state"))
+            .and_then(Value::as_str)
+            .map(str::to_lowercase);
+        if climate_mode.is_some()
+            || climate_target.is_some()
+            || climate_current.is_some()
+            || attrs.get("action").is_some()
+        {
+            let st = match climate_mode {
+                Some(s) => s,
+                None => ctx
+                    .registry
+                    .get_entity(&climate_id)
+                    .await
+                    .map_or_else(|| "auto".to_string(), |e| e.state),
+            };
+            self.record_state_update(
+                ctx,
+                &climate_id,
+                st,
+                climate_current.or(climate_target),
+                Some(attrs.clone()),
+            )
+            .await;
         }
         if let Some(lock_state) = state_obj.get("lock_state").and_then(|v| v.as_str()) {
             self.record_state_update(
@@ -452,7 +514,7 @@ impl ZigbeeMqttBridge {
                 &format!("lock.{slug}"),
                 lock_state.to_lowercase(),
                 None,
-                Some(state_obj.clone()),
+                Some(attrs),
             )
             .await;
         }
@@ -494,6 +556,86 @@ impl ZigbeeMqttBridge {
                 .await;
             }
         }
+    }
+}
+
+pub fn normalize_z2m_brightness(raw: f64) -> f64 {
+    (raw / 254.0 * 100.0).round().clamp(0.0, 100.0)
+}
+
+pub fn normalize_z2m_state_attrs(state_obj: &Value) -> Value {
+    let mut out = state_obj.clone();
+    if let Some(obj) = out.as_object_mut() {
+        if let Some(b) = state_obj.get("brightness").and_then(Value::as_f64) {
+            obj.insert("brightness".to_string(), json!(normalize_z2m_brightness(b)));
+        }
+        if let Some(pos) = state_obj.get("position").and_then(Value::as_f64) {
+            obj.insert("position".to_string(), json!(pos.clamp(0.0, 100.0).round()));
+        }
+        if let Some(target) = state_obj
+            .get("current_heating_setpoint")
+            .or_else(|| state_obj.get("occupied_heating_setpoint"))
+            .and_then(Value::as_f64)
+        {
+            obj.insert("target".to_string(), json!(target));
+        }
+        if let Some(current) = state_obj.get("local_temperature").and_then(Value::as_f64) {
+            obj.insert("current".to_string(), json!(current));
+        }
+        if let Some(rs) = state_obj.get("running_state").and_then(Value::as_str) {
+            let action = match rs.to_ascii_lowercase().as_str() {
+                "heat" | "heating" => "Heating",
+                "cool" | "cooling" => "Cooling",
+                "idle" => "Idle",
+                _ => rs,
+            };
+            obj.insert("action".to_string(), json!(action));
+        }
+    }
+    out
+}
+
+pub fn build_z2m_command_payload(cmd: &EntityCommand) -> Result<Value> {
+    match cmd.action.as_str() {
+        "turn_on" => Ok(json!({ "state": "ON" })),
+        "turn_off" => Ok(json!({ "state": "OFF" })),
+        "toggle" => Ok(json!({ "state": "TOGGLE" })),
+        "lock" => Ok(json!({ "state": "LOCK" })),
+        "unlock" => Ok(json!({ "state": "UNLOCK" })),
+        "open" => Ok(json!({ "state": "OPEN" })),
+        "close" => Ok(json!({ "state": "CLOSE" })),
+        "stop" => Ok(json!({ "state": "STOP" })),
+        "set_brightness" => {
+            let pct = cmd
+                .params
+                .get("brightness")
+                .and_then(Value::as_f64)
+                .unwrap_or(100.0)
+                .clamp(0.0, 100.0);
+            if pct <= 0.0 {
+                Ok(json!({ "state": "OFF" }))
+            } else {
+                Ok(json!({ "state": "ON", "brightness": ((pct / 100.0) * 254.0).round() }))
+            }
+        }
+        "set_temperature" => {
+            let temp = cmd
+                .params
+                .get("temperature")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| anyhow!("missing 'temperature' param"))?;
+            Ok(json!({ "current_heating_setpoint": temp }))
+        }
+        "set_position" => {
+            let pos = cmd
+                .params
+                .get("position")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| anyhow!("missing 'position' param"))?
+                .clamp(0.0, 100.0);
+            Ok(json!({ "position": pos.round() }))
+        }
+        _ => Ok(json!(cmd.params)),
     }
 }
 
@@ -544,7 +686,7 @@ fn collect_z2m_expose(
     let kind = exp.get("type").and_then(|v| v.as_str()).unwrap_or("");
     match kind {
         "light" | "switch" | "cover" | "lock" | "climate" => {
-            let (domain, default_state, caps) = match kind {
+            let (domain, default_state, caps, unit) = match kind {
                 "light" => {
                     let mut c = vec!["on_off".to_string()];
                     if let Some(features) = exp.get("features").and_then(|v| v.as_array()) {
@@ -556,16 +698,26 @@ fn collect_z2m_expose(
                             }
                         }
                     }
-                    (Domain::Light, "off", c)
+                    let u = c
+                        .iter()
+                        .any(|cap| cap == "brightness")
+                        .then(|| "%".to_string());
+                    (Domain::Light, "off", c, u)
                 }
-                "switch" => (Domain::Switch, "off", vec!["on_off".to_string()]),
+                "switch" => (Domain::Switch, "off", vec!["on_off".to_string()], None),
                 "cover" => (
                     Domain::Cover,
                     "closed",
                     vec!["open_close".to_string(), "position".to_string()],
+                    Some("%".to_string()),
                 ),
-                "lock" => (Domain::Lock, "locked", vec!["lock".to_string()]),
-                _ => (Domain::Climate, "auto", vec!["setpoint".to_string()]),
+                "lock" => (Domain::Lock, "locked", vec!["lock".to_string()], None),
+                _ => (
+                    Domain::Climate,
+                    "auto",
+                    vec!["setpoint".to_string()],
+                    Some("°C".to_string()),
+                ),
             };
             let id = format!("{kind}.{slug}");
             if seen.insert(id.clone()) {
@@ -579,7 +731,7 @@ fn collect_z2m_expose(
                     domain,
                     state: default_state.to_string(),
                     numeric_value: None,
-                    unit: None,
+                    unit,
                     attributes: json!({ "friendly_name": friendly }),
                     capabilities: caps,
                     last_changed: now,
@@ -803,25 +955,7 @@ impl ProtocolBridge for ZigbeeMqttBridge {
             .cloned()
             .ok_or_else(|| anyhow!("no MQTT command topic for {}", cmd.entity_id))?;
 
-        let payload = match cmd.action.as_str() {
-            "turn_on" => json!({ "state": "ON" }),
-            "turn_off" => json!({ "state": "OFF" }),
-            "toggle" => json!({ "state": "TOGGLE" }),
-            "lock" => json!({ "state": "LOCK" }),
-            "unlock" => json!({ "state": "UNLOCK" }),
-            "open" => json!({ "state": "OPEN" }),
-            "close" => json!({ "state": "CLOSE" }),
-            "stop" => json!({ "state": "STOP" }),
-            "set_brightness" => {
-                let pct = cmd
-                    .params
-                    .get("brightness")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(100.0);
-                json!({ "state": "ON", "brightness": ((pct / 100.0) * 254.0).round() })
-            }
-            _ => json!(cmd.params),
-        };
+        let payload = build_z2m_command_payload(cmd)?;
         client
             .publish(topic, QoS::AtLeastOnce, false, payload.to_string())
             .await?;

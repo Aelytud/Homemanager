@@ -41,6 +41,70 @@ export function isOn(e: EntityItem): boolean {
   return e.state === 'on' || e.state === 'heat';
 }
 
+export function entityBrightness(e: EntityItem): number {
+  const raw =
+    typeof e.attributes.brightness === 'number'
+      ? e.attributes.brightness
+      : typeof e.numericValue === 'number'
+        ? e.numericValue
+        : 100;
+  return Math.max(0, Math.min(100, Math.round(raw)));
+}
+
+export function entityPosition(e: EntityItem): number {
+  const raw =
+    typeof e.attributes.position === 'number'
+      ? e.attributes.position
+      : typeof e.numericValue === 'number'
+        ? e.numericValue
+        : 100;
+  return Math.max(0, Math.min(100, Math.round(raw)));
+}
+
+export function entityTargetTemp(e: EntityItem): number | null {
+  if (typeof e.attributes.target === 'number') return e.attributes.target;
+  if (typeof e.numericValue === 'number') return e.numericValue;
+  return null;
+}
+
+export function entityCurrentTemp(e: EntityItem): number | null {
+  if (typeof e.attributes.current === 'number') return e.attributes.current;
+  if (typeof e.numericValue === 'number') return e.numericValue;
+  return null;
+}
+
+export function isRunError(status: string): boolean {
+  return status !== 'ok';
+}
+
+export function formatRunStatus(status: string): string {
+  switch (status) {
+    case 'ok':
+      return 'ok';
+    case 'partial_error':
+      return 'partial error';
+    case 'cancelled':
+      return 'cancelled';
+    default:
+      return status.replaceAll('_', ' ');
+  }
+}
+
+export function formatRunDetail(detail: string): string {
+  const trimmed = detail.trim();
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (Array.isArray(parsed)) {
+        return parsed.map((item) => String(item)).join(', ');
+      }
+    } catch {
+      // Fall back to raw detail string when not valid JSON.
+    }
+  }
+  return detail;
+}
+
 export function stateText(e: EntityItem): string {
   const cls = String(e.attributes.device_class ?? '');
   if (e.domain === 'binary_sensor') {
@@ -49,9 +113,13 @@ export function stateText(e: EntityItem): string {
     return e.state === 'on' ? 'Detected' : 'Clear';
   }
   if (e.domain === 'lock') return e.state === 'locked' ? 'Locked' : 'Unlocked';
-  if (e.domain === 'cover') return e.state === 'open' ? `Open ${e.attributes.position ?? 100} %` : 'Closed';
-  if (e.domain === 'light') return e.state === 'on' ? `On · ${e.attributes.brightness ?? 100} %` : 'Off';
-  if (e.domain === 'climate') return `${e.numericValue ?? '–'} °C → ${e.attributes.target ?? '–'} °C`;
+  if (e.domain === 'cover') return e.state === 'open' ? `Open ${entityPosition(e)} %` : 'Closed';
+  if (e.domain === 'light') return e.state === 'on' ? `On · ${entityBrightness(e)} %` : 'Off';
+  if (e.domain === 'climate') {
+    const cur = entityCurrentTemp(e);
+    const tgt = entityTargetTemp(e);
+    return `${cur ?? '–'} °C → ${tgt ?? '–'} °C`;
+  }
   if (e.numericValue != null) {
     if (e.unit === 'W' && Math.abs(e.numericValue) >= 1000) return `${(e.numericValue / 1000).toFixed(2)} kW`;
     return `${e.numericValue}${e.unit ? (e.unit === '%' ? ' %' : ` ${e.unit}`) : ''}`;

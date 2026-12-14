@@ -5,7 +5,7 @@
    * controls out side by side; the room sheet and the dashboard both use it.
    */
   import { Icon } from '@aelytud/kronos-ui';
-  import { entityIcon, isControllable, isOn, stateText, stateTone } from '$lib/entity.js';
+  import { entityBrightness, entityCurrentTemp, entityIcon, isControllable, isOn, stateText, stateTone } from '$lib/entity.js';
   import { getAreas } from '$lib/state/home.svelte.js';
   import type { EntityItem } from '$lib/types/homemanager.js';
   import { flip } from './actions.js';
@@ -18,8 +18,10 @@
     showArea?: boolean;
     /** Fill the space it is given (dashboard cards) instead of a fixed minimum. */
     fill?: boolean;
+    /** Smaller tile for inside a room card: same parts, less padding and smaller controls. */
+    compact?: boolean;
   }
-  let { entity, showArea = false, fill = false }: Props = $props();
+  let { entity, showArea = false, fill = false, compact = false }: Props = $props();
 
   const dimmable = $derived(entity.domain === 'light' && entity.capabilities.includes('brightness'));
   const on = $derived(isOn(entity));
@@ -29,27 +31,27 @@
 </script>
 
 {#if dimmable || entity.domain === 'climate'}
-  <div class="dt is-wide" class:is-on={on} class:is-fill={fill} class:is-off-line={unavailable} style:--hue={hue}>
+  <div class="dt is-wide" class:is-compact={compact} class:is-on={on} class:is-fill={fill} class:is-off-line={unavailable} style:--hue={hue}>
     <div class="dt-head">
       {#if dimmable}
-        <button type="button" class="dt-ic" aria-label="{on ? 'Turn off' : 'Turn on'} {entity.name}" aria-pressed={on} onclick={() => flip(entity)}><Icon name={entityIcon(entity)} size={22} /></button>
+        <button type="button" class="dt-ic" aria-label="{on ? 'Turn off' : 'Turn on'} {entity.name}" aria-pressed={on} onclick={() => flip(entity)}><Icon name={entityIcon(entity)} size={compact ? 18 : 22} /></button>
       {:else}
-        <span class="dt-ic is-heat" class:is-on={entity.attributes.action === 'Heating'}><Icon name={entityIcon(entity)} size={22} /></span>
+        <span class="dt-ic is-heat" class:is-on={entity.attributes.action === 'Heating'}><Icon name={entityIcon(entity)} size={compact ? 18 : 22} /></span>
       {/if}
       <span class="dt-name"><strong>{entity.name}</strong>{#if area}<em>{area}</em>{/if}</span>
-      <span class="dt-val">{dimmable ? (on ? `${Number(entity.attributes.brightness ?? 100)} %` : 'Off') : `now ${entity.numericValue?.toFixed(1) ?? '–'}°`}</span>
+      <span class="dt-val">{dimmable ? (on ? `${entityBrightness(entity)} %` : 'Off') : `now ${entityCurrentTemp(entity)?.toFixed(1) ?? '–'}°`}</span>
     </div>
-    {#if dimmable}<DimBar {entity} />{:else}<TempStepper {entity} />{/if}
+    <div class="dt-ctl">{#if dimmable}<DimBar {entity} height={compact ? 36 : fill ? undefined : 56} />{:else}<TempStepper {entity} size={compact ? 40 : 64} />{/if}</div>
   </div>
 {:else if isControllable(entity)}
-  <button type="button" class="dt" class:is-on={on} class:is-fill={fill} class:is-off-line={unavailable} style:--hue={hue} aria-pressed={on} onclick={() => flip(entity)}>
-    <span class="dt-ic"><Icon name={entityIcon(entity)} size={22} /></span>
+  <button type="button" class="dt" class:is-compact={compact} class:is-on={on} class:is-fill={fill} class:is-off-line={unavailable} style:--hue={hue} aria-pressed={on} onclick={() => flip(entity)}>
+    <span class="dt-ic"><Icon name={entityIcon(entity)} size={compact ? 18 : 22} /></span>
     <span class="dt-name"><strong>{entity.name}</strong>{#if area}<em>{area}</em>{/if}</span>
     <span class="dt-state">{stateText(entity)}</span>
   </button>
 {:else}
-  <div class="dt is-read" class:is-fill={fill} class:is-warn={stateTone(entity) === 'warning'} class:is-off-line={unavailable}>
-    <span class="dt-ic"><Icon name={entityIcon(entity)} size={22} /></span>
+  <div class="dt is-read" class:is-compact={compact} class:is-fill={fill} class:is-warn={stateTone(entity) === 'warning'} class:is-off-line={unavailable}>
+    <span class="dt-ic"><Icon name={entityIcon(entity)} size={compact ? 18 : 22} /></span>
     <span class="dt-name"><strong>{entity.name}</strong>{#if area}<em>{area}</em>{/if}</span>
     <span class="dt-reading">{stateText(entity)}</span>
   </div>
@@ -93,6 +95,15 @@
   .dt-reading { font-size: 22px; font-weight: 300; font-variant-numeric: tabular-nums; }
   .dt.is-warn .dt-reading { color: var(--warning); }
 
+  .dt.is-compact { min-height: 0; padding: 12px; gap: 2px; }
+  .dt.is-compact.is-wide { gap: 10px; }
+  .dt.is-compact .dt-ic { width: 36px; height: 36px; }
+  .dt.is-compact .dt-name { margin-top: 8px; }
+  .dt.is-compact.is-wide .dt-name { margin-top: 0; }
+  .dt.is-compact .dt-state, .dt.is-compact .dt-val { font-size: 13px; }
+  .dt.is-compact .dt-reading { font-size: 18px; }
+  .dt-ctl { display: flex; flex: 1; align-items: center; width: 100%; min-height: 0; }
+  .dt.is-fill .dt-ctl { align-items: stretch; }
   .dt-head { display: flex; align-items: center; gap: 12px; width: 100%; }
   .dt-val { font-size: 15px; color: var(--ink-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 </style>

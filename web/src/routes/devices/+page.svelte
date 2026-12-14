@@ -3,37 +3,50 @@
     AreaChart,
     Badge,
     Button,
-    EntityTile,
+    ConfirmDialog,
     FilterBar,
+    Icon,
+    Input,
     Inspector,
-    Table,
-    applyFilters,
-    type ActiveFilter,
-    type TableColumn,
     KeyValue,
     PageHeader,
-    Segmented,
+    Select,
     Slider,
     Status,
-    Icon,
+    Table,
     ThermostatDial,
+    applyFilters,
+    errorMessage,
+    pushToast,
+    type ActiveFilter,
+    type TableColumn
   } from '@aelytud/kronos-ui';
   import { page } from '$app/state';
-  import DeviceTile from '$lib/tiles/DeviceTile.svelte';
   import { protocolTone } from '$lib/types/homemanager.js';
-  import { entityIcon, isOn, stateText, toggleCommand } from '$lib/entity.js';
+  import {
+    entityBrightness,
+    entityCurrentTemp,
+    entityIcon,
+    entityPosition,
+    entityTargetTemp,
+    isOn,
+    stateText
+  } from '$lib/entity.js';
   import { api } from '$lib/api/client.js';
   import { session } from '$lib/state/session.svelte.js';
   import {
     getAreas,
     getDevices,
     getEntities,
-    sendCommand
+    removeDevice,
+    removeEntity,
+    sendCommand,
+    updateDevice,
+    updateEntity
   } from '$lib/state/home.svelte.js';
   import type { DeviceItem, EntityItem } from '$lib/types/homemanager.js';
 
   let query = $state('');
-  let view = $state<'tiles' | 'table'>('tiles');
   let selection = $state<(string | number)[]>([]);
   let selectedEntityId = $state<string | null>(null);
   let historyPoints = $state<number[]>([]);
@@ -43,6 +56,8 @@
   const devices = $derived(getDevices());
   const entities = $derived(getEntities());
   const canControl = $derived(session.can('devices.control'));
+  const canManageDevices = $derived(session.can('devices.manage'));
+  const canManageEnergy = $derived(session.can('energy.manage'));
 
   const deviceById = $derived(new Map(devices.map((d) => [d.id, d])));
   const areaById = $derived(new Map(areas.map((a) => [a.id, a])));
@@ -87,18 +102,6 @@
     selection = [];
   }
 
-  const groupedByRoom = $derived.by(() => {
-    const groups = new Map<string, { label: string; entities: EntityItem[] }>();
-    for (const e of filteredEntities) {
-      const key = e.areaId ?? '_unassigned';
-      const label = areaById.get(key)?.name ?? 'Unassigned';
-      const entry = groups.get(key) ?? { label, entities: [] };
-      entry.entities.push(e);
-      groups.set(key, entry);
-    }
-    return [...groups.entries()];
-  });
-
   const selectedEntity = $derived(
     entities.find((e) => e.id === selectedEntityId) ?? null
   );
@@ -106,17 +109,127 @@
     selectedEntity ? deviceById.get(selectedEntity.deviceId) ?? null : null
   );
 
+  let editEntityName = $state('');
+  let editEntityArea = $state('');
+  let editEnergyRole = $state('');
+  let savingEntity = $state(false);
+  let editDeviceName = $state('');
+  let editDeviceArea = $state('');
+  let savingDevice = $state(false);
+  let deleteEntityOpen = $state(false);
+  let deleteDeviceOpen = $state(false);
+  let syncedId = $state<string | null>(null);
+
+  $effect(() => {
+    const id = selectedEntity?.id ?? null;
+    if (id !== syncedId) {
+      syncedId = id;
+      if (selectedEntity) {
+        editEntityName = selectedEntity.name;
+        editEntityArea = selectedEntity.areaId ?? '';
+        editEnergyRole = String(selectedEntity.attributes.energy_role ?? '');
+      }
+      if (selectedDevice) {
+        editDeviceName = selectedDevice.name;
+        editDeviceArea = selectedDevice.areaId ?? '';
+      }
+    }
+  });
+
+  const areaOptions = $derived([
+    { value: '', label: 'Unassigned' },
+    ...areas.map((a) => ({ value: a.id, label: a.name }))
+  ]);
+
+  const energyRoleOptions = [
+    { value: '', label: 'None (device meter)' },
+    { value: 'home', label: 'Home total power' },
+    { value: 'solar', label: 'Solar generation' },
+    { value: 'grid', label: 'Grid meter' },
+    { value: 'battery', label: 'Battery power' },
+    { value: 'battery_soc', label: 'Battery state of charge (%)' }
+  ];
+
+  async function saveEntityMeta(e: SubmitEvent): Promise<void> {
+    e.preventDefault();
+    if (!selectedEntity) return;
+    savingEntity = true;
+    try {
+      const body: { name?: string; areaId?: string | null; energyRole?: string | null } = {};
+      if (canManageDevices) {
+        body.name = editEntityName.trim();
+        body.areaId = editEntityArea || null;
+      }
+      if (canManageEnergy && (selectedEntity.domain === 'sensor' || selectedEntity.domain === 'power')) {
+        body.energyRole = editEnergyRole || null;
+      }
+      await updateEntity(selectedEntity.id, body);
+      pushToast({ title: 'Entity updated', tone: 'success' });
+    } catch (err) {
+      pushToast({ title: errorMessage(err), tone: 'danger' });
+    } finally {
+      savingEntity = false;
+    }
+  }
+
+  async function saveDeviceMeta(e: SubmitEvent): Promise<void> {
+    e.preventDefault();
+    if (!selectedDevice || !canManageDevices) return;
+    savingDevice = true;
+    try {
+      await updateDevice(selectedDevice.id, {
+        name: editDeviceName.trim(),
+        areaId: editDeviceArea || null
+      });
+      pushToast({ title: 'Device updated', tone: 'success' });
+    } catch (err) {
+      pushToast({ title: errorMessage(err), tone: 'danger' });
+    } finally {
+      savingDevice = false;
+    }
+  }
+
+  async function confirmRemoveEntity(): Promise<void> {
+    if (!selectedEntity) return;
+    const id = selectedEntity.id;
+    try {
+      await removeEntity(id);
+      selectedEntityId = null;
+      pushToast({ title: 'Entity removed', tone: 'info' });
+    } catch (err) {
+      pushToast({ title: errorMessage(err), tone: 'danger' });
+    } finally {
+      deleteEntityOpen = false;
+    }
+  }
+
+  async function confirmRemoveDevice(): Promise<void> {
+    if (!selectedDevice) return;
+    const id = selectedDevice.id;
+    try {
+      await removeDevice(id);
+      selectedEntityId = null;
+      pushToast({ title: 'Device removed', tone: 'info' });
+    } catch (err) {
+      pushToast({ title: errorMessage(err), tone: 'danger' });
+    } finally {
+      deleteDeviceOpen = false;
+    }
+  }
+
   $effect(() => {
     if (!selectedEntity) {
       historyPoints = [];
       historyLabels = [];
       return;
     }
+    let cancelled = false;
     void api
       .get<{ points: Array<{ recordedAt: string; numericValue?: number | null }> }>(
-        `/api/v1/entities/${selectedEntity.id}/history?range=24h`
+        `/api/v1/entities/${encodeURIComponent(selectedEntity.id)}/history?range=24h`
       )
       .then((res) => {
+        if (cancelled) return;
         historyPoints = res.points
           .map((p) => p.numericValue ?? 0)
           .slice(-48);
@@ -125,26 +238,13 @@
           .map((p) => p.recordedAt.slice(11, 16));
       })
       .catch(() => {
+        if (cancelled) return;
         historyPoints = [];
       });
+    return () => {
+      cancelled = true;
+    };
   });
-
-  function tileKind(e: EntityItem): 'toggle' | 'dimmer' | 'sensor' {
-    if (e.capabilities.includes('brightness')) return 'dimmer';
-    if (['light', 'switch', 'fan', 'lock', 'cover'].includes(e.domain)) return 'toggle';
-    return 'sensor';
-  }
-
-  async function toggleEntity(e: EntityItem, next: boolean): Promise<void> {
-    if (!canControl) return;
-    const c = toggleCommand(e, next);
-    await sendCommand(e.id, c.action, c.params);
-  }
-
-  async function setLights(lights: EntityItem[], on: boolean): Promise<void> {
-    if (!canControl) return;
-    await Promise.all(lights.map((e) => sendCommand(e.id, on ? 'turn_on' : 'turn_off'))).catch(() => undefined);
-  }
 </script>
 
 {#snippet nameCell(e: EntityItem)}
@@ -163,13 +263,8 @@
   <div class="u-main-col">
     <PageHeader
       breadcrumbs={[{ label: 'Home & Control' }]}
-      title="Devices & entities"
-      description="Control lights, climate, blinds, locks, and sensors organized by room."
-      meta={[
-        { value: devices.length, label: 'devices' },
-        { value: entities.length, label: 'entities' },
-        { value: areas.length, label: 'rooms' }
-      ]}
+      title="Devices"
+      description="Everything paired with the home: where it is, how it is connected and whether it answers. Switch things on the Home page."
     />
 
     <div class="u-main-body" style="padding: 0 var(--space-6) var(--space-8); display: flex; flex-direction: column; gap: var(--space-5)">
@@ -179,13 +274,8 @@
         bind:search={query}
         searchPlaceholder="Search name, id or protocol"
         summary={`${filteredEntities.length} of ${entities.length}`}
-      >
-        {#snippet actions()}
-          <Segmented value={view} items={[{ value: 'tiles', label: 'Tiles' }, { value: 'table', label: 'Table' }]} onchange={(v) => (view = v as 'tiles' | 'table')} />
-        {/snippet}
-      </FilterBar>
+      />
 
-      {#if view === 'table'}
         <Table {columns} rows={filteredEntities} selectable bind:selection onrowclick={(e) => (selectedEntityId = e.id)} selected={selectedEntityId}>
           {#snippet bulkActions()}
             <Button size="sm" disabled={!canControl} onclick={() => void bulk(true)}>Turn on</Button>
@@ -193,34 +283,14 @@
           {/snippet}
           {#snippet empty()}No device matches these filters.{/snippet}
         </Table>
-      {:else}
-      {#each groupedByRoom as [roomId, group] (roomId)}
-        {@const lights = group.entities.filter((e) => e.domain === 'light')}
-        <section class="dv-room">
-          <div class="dv-room-top">
-            <h2 class="dv-room-h">{group.label} <span>{group.entities.length}</span></h2>
-            {#if lights.length && canControl}
-              <div class="dv-room-actions">
-                <Button size="sm" variant="ghost" icon="lightbulb" onclick={() => void setLights(lights, true)}>All on</Button>
-                <Button size="sm" variant="ghost" onclick={() => void setLights(lights, false)}>All off</Button>
-              </div>
-            {/if}
-          </div>
-          <div class="dv-grid">
-            {#each group.entities as entity (entity.id)}
-              <div class="dv-cell" class:is-wide={(entity.domain === 'light' && entity.capabilities.includes('brightness')) || entity.domain === 'climate'}>
-                <DeviceTile {entity} fill />
-                <button type="button" class="dv-more" aria-label="Details for {entity.name}" onclick={() => (selectedEntityId = entity.id)}><Icon name="more" size={16} /></button>
-              </div>
-            {/each}
-          </div>
-        </section>
-      {/each}
-      {/if}
     </div>
   </div>
 
   {#if selectedEntity}
+    {@const climateCurrent =
+      entityCurrentTemp(selectedEntity) ??
+      entities.find((e) => e.areaId && e.areaId === selectedEntity.areaId && e.domain === 'sensor' && e.unit === '°C')?.numericValue ??
+      null}
     <Inspector
       title={selectedEntity.name}
       subtitle={`${selectedEntity.id} · ${selectedEntity.protocol}`}
@@ -237,8 +307,8 @@
       <div style="display: flex; flex-direction: column; gap: var(--space-4)">
         {#if selectedEntity.domain === 'climate'}
           <ThermostatDial
-            target={selectedEntity.numericValue ?? 21}
-            current={entities.find((e) => e.id === 'sensor.office_temperature')?.numericValue ?? null}
+            target={entityTargetTemp(selectedEntity) ?? 21}
+            current={climateCurrent}
             unit="°C"
             onchange={(t) =>
               void (canControl && sendCommand(selectedEntity.id, 'set_temperature', { temperature: t }))}
@@ -247,7 +317,7 @@
           {#if canControl}
             <Slider
               label="Position (%)"
-              value={selectedEntity.numericValue ?? 0}
+              value={entityPosition(selectedEntity)}
               min={0}
               max={100}
               onchange={(pos) =>
@@ -258,7 +328,7 @@
           {#if canControl}
             <Slider
               label="Brightness (%)"
-              value={selectedEntity.numericValue ?? 0}
+              value={entityBrightness(selectedEntity)}
               min={0}
               max={100}
               onchange={(b) =>
@@ -299,6 +369,37 @@
           ]}
         />
 
+        {#if canManageDevices || (canManageEnergy && (selectedEntity.domain === 'sensor' || selectedEntity.domain === 'power'))}
+          <form onsubmit={saveEntityMeta} class="dv-meta">
+            <strong class="dv-meta-title">Entity settings</strong>
+            {#if canManageDevices}
+              <Input label="Entity name" bind:value={editEntityName} required />
+              <Select label="Room" options={areaOptions} bind:value={editEntityArea} />
+            {/if}
+            {#if canManageEnergy && (selectedEntity.domain === 'sensor' || selectedEntity.domain === 'power')}
+              <Select label="Energy role" options={energyRoleOptions} bind:value={editEnergyRole} />
+            {/if}
+            <div class="dv-meta-actions">
+              <Button type="submit" size="sm" variant="secondary" loading={savingEntity}>Save entity</Button>
+              {#if canManageDevices}
+                <Button type="button" size="sm" variant="ghost" onclick={() => (deleteEntityOpen = true)}>Delete entity</Button>
+              {/if}
+            </div>
+          </form>
+        {/if}
+
+        {#if canManageDevices && selectedDevice}
+          <form onsubmit={saveDeviceMeta} class="dv-meta">
+            <strong class="dv-meta-title">Device settings</strong>
+            <Input label="Device name" bind:value={editDeviceName} required />
+            <Select label="Device room" options={areaOptions} bind:value={editDeviceArea} />
+            <div class="dv-meta-actions">
+              <Button type="submit" size="sm" variant="secondary" loading={savingDevice}>Save device</Button>
+              <Button type="button" size="sm" variant="ghost" onclick={() => (deleteDeviceOpen = true)}>Delete device</Button>
+            </div>
+          </form>
+        {/if}
+
         {#if historyPoints.length > 1}
           <AreaChart
             label="24h trend"
@@ -317,25 +418,33 @@
   {/if}
 </div>
 
+<ConfirmDialog
+  open={deleteEntityOpen}
+  title="Delete entity"
+  description={`Remove "${selectedEntity?.name ?? ''}" from the registry?`}
+  confirmLabel="Delete"
+  tone="danger"
+  onconfirm={() => void confirmRemoveEntity()}
+  onclose={() => (deleteEntityOpen = false)}
+/>
+
+<ConfirmDialog
+  open={deleteDeviceOpen}
+  title="Delete device"
+  description={`Remove "${selectedDevice?.name ?? ''}" and all of its entities?`}
+  confirmLabel="Delete"
+  tone="danger"
+  onconfirm={() => void confirmRemoveDevice()}
+  onclose={() => (deleteDeviceOpen = false)}
+/>
+
 <style>
-  .dv-room { display: flex; flex-direction: column; gap: var(--space-3); margin-top: var(--space-4); }
-  .dv-room + .dv-room { margin-top: var(--space-6); }
-  .dv-room-h { display: flex; align-items: baseline; gap: var(--space-2); margin: 0; font-size: 18px; font-weight: 650; }
-  .dv-room-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
-  .dv-room-actions { display: flex; gap: 4px; }
-  .dv-grid { display: grid; grid-auto-flow: dense; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); grid-auto-rows: minmax(132px, auto); gap: 10px; }
-  .dv-cell { position: relative; }
-  .dv-cell.is-wide { grid-column: span 2; }
-  .dv-more { position: absolute; top: 10px; right: 10px; display: grid; place-items: center; width: 30px; height: 30px; border: 0; border-radius: 50%; background: none; color: var(--ink-subtle); cursor: pointer; opacity: 0; transition: opacity 120ms ease; }
-  .dv-cell.is-wide .dv-more { top: auto; bottom: 10px; }
-  .dv-cell:hover .dv-more, .dv-more:focus-visible { opacity: 1; }
-  .dv-more:hover { background: var(--bg-200); color: var(--ink); }
-  .dv-more:focus-visible { outline: 2px solid var(--focus); }
-  @media (hover: none) { .dv-more { opacity: 1; } }
-  .dv-room-h span { font-size: 12px; font-weight: 400; color: var(--ink-subtle); font-variant-numeric: tabular-nums; }
   .dv-name { display: inline-flex; align-items: center; gap: var(--space-3); padding: 0; border: 0; background: none; color: var(--ink); font: inherit; font-weight: 500; text-align: left; cursor: pointer; }
   .dv-name:hover { text-decoration: underline; text-underline-offset: 3px; }
   .dv-id { margin-left: var(--space-2); font-size: 12px; font-weight: 400; }
   .dv-icon { display: grid; place-items: center; width: 28px; height: 28px; flex: none; border-radius: 50%; background: var(--bg-200); color: var(--ink-muted); }
   .dv-icon.is-on { color: var(--warning); }
+  .dv-meta { display: flex; flex-direction: column; gap: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--line); }
+  .dv-meta-title { font-size: 13px; color: var(--ink); }
+  .dv-meta-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 </style>

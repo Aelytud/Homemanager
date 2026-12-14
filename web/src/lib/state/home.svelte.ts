@@ -1,5 +1,4 @@
-import { isMockData, pushToast } from '@aelytud/kronos-ui';
-import { tickMock } from '../mock/homemanager.js';
+import { pushToast } from '@aelytud/kronos-ui';
 import { api } from '../api/client.js';
 import { homeApi } from '../api/homemanager.js';
 import { session } from './session.svelte.js';
@@ -15,8 +14,7 @@ import type {
   EntityItem,
   LogLineItem,
   OverviewResponse,
-  SceneItem,
-  TopologyGraph
+  SceneItem
 } from '../types/homemanager.js';
 
 let areas = $state<AreaItem[]>([]);
@@ -30,10 +28,14 @@ let logs = $state<LogLineItem[]>([]);
 let overview = $state<OverviewResponse | null>(null);
 let energy = $state<EnergyDashboard | null>(null);
 let dashboards = $state<DashboardLayoutResponse[] | null>(null);
-let topology = $state<TopologyGraph>({ zones: [], nodes: [], links: [] });
 let wsConnected = $state(false);
 let socket: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let wsWanted = false;
+let wsOpened = false;
+let wsRetries = 0;
+let lastEnergyRefreshAt = 0;
+let energyRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 
 export async function refreshAll(range = '24h'): Promise<void> {
   const canHome = session.can('home.read');
@@ -62,8 +64,7 @@ export async function refreshAll(range = '24h'): Promise<void> {
   }
   if (canBridges) {
     tasks.push(
-      api.get<{ bridges: BridgeItem[] }>('/api/v1/bridges').then((r) => (bridges = r.bridges)),
-      api.get<{ topology: TopologyGraph }>('/api/v1/topology').then((r) => (topology = r.topology))
+      api.get<{ bridges: BridgeItem[] }>('/api/v1/bridges').then((r) => (bridges = r.bridges))
     );
   }
   if (canAuto) {
@@ -149,13 +150,24 @@ export async function sendCommand(
     action,
     params
   });
-  entities = entities.map((e) => (e.id === res.entity.id ? res.entity : e));
+  entities = entities.map((e) =>
+    e.id === res.entity.id && res.entity.lastUpdated > e.lastUpdated ? res.entity : e
+  );
   return res.entity;
+}
+
+/** The scene started last in this session, so its button can stay marked as on. */
+let lastScene = $state<{ id: string; at: number } | null>(null);
+export function getLastScene(): { id: string; at: number } | null {
+  return lastScene;
 }
 
 export async function activateScene(sceneId: string): Promise<void> {
   await api.post(`/api/v1/scenes/${sceneId}/activate`, {});
-  pushToast({ title: `Activated scene ${sceneId}`, tone: 'success' });
+  lastScene = { id: sceneId, at: Date.now() };
+  const sc = scenes.find((x) => x.id === sceneId);
+  const n = sc?.entities.length ?? 0;
+  pushToast({ title: `${sc?.name ?? 'Scene'} is on`, description: n ? `${n} ${n === 1 ? 'device' : 'devices'} changed.` : undefined, tone: 'success' });
 }
 
 export async function toggleAutomation(id: string, enabled: boolean): Promise<void> {
@@ -165,9 +177,13 @@ export async function toggleAutomation(id: string, enabled: boolean): Promise<vo
   automations = automations.map((a) => (a.id === id ? res.automation : a));
 }
 
+function upsertRun(run: AutomationRunItem): void {
+  runs = [run, ...runs.filter((r) => r.id !== run.id)].slice(0, 50);
+}
+
 export async function triggerAutomation(id: string): Promise<AutomationRunItem> {
   const res = await api.post<{ run: AutomationRunItem }>(`/api/v1/automations/${id}/trigger`, {});
-  runs = [res.run, ...runs].slice(0, 50);
+  upsertRun(res.run);
   pushToast({ title: `Triggered ${res.run.automationName}`, tone: 'info' });
   return res.run;
 }
@@ -219,6 +235,57 @@ export async function removeArea(id: string): Promise<void> {
   areas = areas.filter((a) => a.id !== id);
 }
 
+export async function updateDevice(
+  id: string,
+  body: { name?: string; areaId?: string | null }
+): Promise<DeviceItem> {
+  const res = await homeApi.updateDevice(id, body);
+  devices = devices.map((d) => (d.id === res.device.id ? res.device : d));
+  return res.device;
+}
+
+export async function removeDevice(id: string): Promise<void> {
+  await homeApi.deleteDevice(id);
+  devices = devices.filter((d) => d.id !== id);
+  entities = entities.filter((e) => e.deviceId !== id);
+}
+
+export async function updateEntity(
+  id: string,
+  body: { name?: string; areaId?: string | null; energyRole?: string | null }
+): Promise<EntityItem> {
+  const res = await homeApi.updateEntity(id, body);
+  entities = entities.map((e) => (e.id === res.entity.id ? res.entity : e));
+  if (body.energyRole !== undefined && session.can('energy.read')) {
+    void refreshEnergy();
+  }
+  return res.entity;
+}
+
+export async function removeEntity(id: string): Promise<void> {
+  await homeApi.deleteEntity(id);
+  entities = entities.filter((e) => e.id !== id);
+}
+
+export async function saveBridgeConfig(
+  id: string,
+  body: { enabled: boolean; endpoint: string; config: Record<string, unknown> }
+): Promise<BridgeItem> {
+  const res = await homeApi.updateBridgeConfig(id, body);
+  bridges = bridges.some((b) => b.id === res.bridge.id)
+    ? bridges.map((b) => (b.id === res.bridge.id ? res.bridge : b))
+    : [...bridges, res.bridge];
+  return res.bridge;
+}
+
+export async function resetBridgeConfig(id: string): Promise<BridgeItem> {
+  const res = await homeApi.deleteBridgeConfig(id);
+  bridges = bridges.some((b) => b.id === res.bridge.id)
+    ? bridges.map((b) => (b.id === res.bridge.id ? res.bridge : b))
+    : [...bridges, res.bridge];
+  return res.bridge;
+}
+
 export interface PairingResult {
   bridgeId: string;
   started: boolean;
@@ -227,25 +294,46 @@ export interface PairingResult {
 
 export async function startPairing(
   bridgeId: string,
-  params: Record<string, unknown> = {}
+  opts: { code?: string; durationSec?: number; params?: Record<string, unknown> } = {}
 ): Promise<PairingResult> {
-  const res = await api.post<{ pairing: PairingResult }>(`/api/v1/bridges/${bridgeId}/pair`, {
-    params,
-    durationSec: 120
-  });
+  const body: Record<string, unknown> = {
+    durationSec: opts.durationSec ?? 120,
+    params: opts.params ?? {}
+  };
+  if (opts.code && opts.code.trim()) {
+    body.code = opts.code.trim();
+  }
+  const res = await api.post<{ pairing: PairingResult }>(`/api/v1/bridges/${bridgeId}/pair`, body);
   return res.pairing;
 }
 
-let mockTimer: ReturnType<typeof setInterval> | null = null;
+function scheduleEnergyRefresh(): void {
+  if (!session.can('energy.read')) return;
+  const now = Date.now();
+  if (now - lastEnergyRefreshAt >= 10_000) {
+    lastEnergyRefreshAt = now;
+    void refreshEnergy();
+    return;
+  }
+  if (energyRefreshTimer) return;
+  energyRefreshTimer = setTimeout(() => {
+    energyRefreshTimer = null;
+    lastEnergyRefreshAt = Date.now();
+    void refreshEnergy();
+  }, 10_000 - (now - lastEnergyRefreshAt));
+}
 
 export function disconnectWs(): void {
-  if (mockTimer) {
-    clearInterval(mockTimer);
-    mockTimer = null;
-  }
+  wsWanted = false;
+  wsOpened = false;
+  wsRetries = 0;
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
+  }
+  if (energyRefreshTimer) {
+    clearTimeout(energyRefreshTimer);
+    energyRefreshTimer = null;
   }
   if (socket) {
     socket.onclose = null;
@@ -255,34 +343,49 @@ export function disconnectWs(): void {
   wsConnected = false;
 }
 
-export function connectWs(): void {
-  if (typeof window === 'undefined' || !session.can('home.read')) return;
-  if (socket || mockTimer) return;
+function openWs(): void {
+  if (typeof window === 'undefined' || !wsWanted || !session.user || !session.can('home.read')) return;
+  if (socket) return;
 
-  // TEMPORARY: mock data has no socket; sensors drift on a timer instead.
-  if (isMockData()) {
-    wsConnected = true;
-    mockTimer = setInterval(() => {
-      for (const next of tickMock()) entities = entities.map((e) => (e.id === next.id ? next : e));
-    }, 3000);
-    return;
-  }
-
+  wsOpened = false;
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const ws = new WebSocket(`${proto}//${window.location.host}/api/v1/ws`);
   socket = ws;
 
   ws.onopen = () => {
+    wsOpened = true;
     wsConnected = true;
+    wsRetries = 0;
   };
 
   ws.onclose = () => {
     wsConnected = false;
     socket = null;
+    if (!wsWanted || !session.user || !session.can('home.read')) return;
+
+    if (!wsOpened) {
+      wsRetries += 1;
+      if (wsRetries === 2) {
+        void session.load().then((p) => {
+          if (!p || !session.can('home.read')) {
+            disconnectWs();
+          }
+        });
+      }
+      if (wsRetries >= 10) {
+        wsWanted = false;
+        return;
+      }
+    } else {
+      wsOpened = false;
+      wsRetries = 0;
+    }
+
+    const delay = Math.min(30_000, 3000 * 2 ** Math.min(wsRetries, 4));
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
-      connectWs();
-    }, 3000);
+      openWs();
+    }, delay);
   };
 
   ws.onmessage = (ev) => {
@@ -294,12 +397,21 @@ export function connectWs(): void {
         bridge?: BridgeItem;
         run?: AutomationRunItem;
         entry?: LogLineItem;
+        sceneId?: string;
       };
       if (msg.type === 'state_changed' && msg.entity) {
         const next = msg.entity;
         entities = entities.some((e) => e.id === next.id)
           ? entities.map((e) => (e.id === next.id ? next : e))
           : [...entities, next];
+        if (
+          next.domain === 'power' ||
+          next.unit === 'W' ||
+          next.unit === 'kW' ||
+          next.attributes.energy_role != null
+        ) {
+          scheduleEnergyRefresh();
+        }
       } else if (msg.type === 'device_updated' && msg.device) {
         const next = msg.device;
         devices = devices.some((d) => d.id === next.id)
@@ -311,16 +423,28 @@ export function connectWs(): void {
           ? bridges.map((b) => (b.id === next.id ? next : b))
           : [...bridges, next];
       } else if (msg.type === 'automation_triggered' && msg.run) {
-        runs = [msg.run, ...runs].slice(0, 50);
+        upsertRun(msg.run);
+      } else if (msg.type === 'scene_activated' && msg.sceneId) {
+        lastScene = { id: msg.sceneId, at: Date.now() };
       } else if (msg.type === 'log_event' && msg.entry) {
         logs = [...logs.slice(-249), msg.entry];
-      } else if (msg.type === 'config_reloaded') {
+      } else if (msg.type === 'config_reloaded' || msg.type === 'lagged') {
         void refreshAll();
       }
     } catch {
       // Ignore malformed frames
     }
   };
+}
+
+export function connectWs(): void {
+  if (typeof window === 'undefined' || !session.user || !session.can('home.read')) return;
+  wsWanted = true;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  openWs();
 }
 
 export function getAreas(): AreaItem[] {
@@ -359,9 +483,6 @@ export function getDashboards(): DashboardLayoutResponse[] | null {
 
 export function getDashboard(id = 'home'): DashboardLayoutResponse | null {
   return dashboards?.find((d) => d.dashboardId === id) ?? null;
-}
-export function getTopology(): TopologyGraph {
-  return topology;
 }
 export function isWsConnected(): boolean {
   return wsConnected;

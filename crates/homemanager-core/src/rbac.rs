@@ -91,7 +91,7 @@ pub const PERMISSIONS: &[PermissionDef] = &[
         key: PERM_AUTOMATIONS_WRITE,
         domain: "Automations",
         label: "Create & edit automations",
-        description: "Create, edit, and delete automations, scenes, and home areas.",
+        description: "Create, edit, and delete automations and scenes.",
         access: AccessLevel::Manage,
     },
     PermissionDef {

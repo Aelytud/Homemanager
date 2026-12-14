@@ -5,7 +5,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
 use chrono::Utc;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{RwLock, mpsc};
@@ -84,6 +84,10 @@ fn encode_proto_fixed32(field_num: u64, v: u32, out: &mut Vec<u8>) {
     out.extend_from_slice(&v.to_le_bytes());
 }
 
+pub fn encode_proto_float(field_num: u64, v: f32, out: &mut Vec<u8>) {
+    encode_proto_fixed32(field_num, v.to_bits(), out);
+}
+
 fn encode_proto_bool(field_num: u64, v: bool, out: &mut Vec<u8>) {
     if v {
         encode_varint(field_num << 3, out);
@@ -103,6 +107,100 @@ pub fn build_connect_request(password: &str) -> Vec<u8> {
     let mut payload = Vec::new();
     encode_proto_string(1, password, &mut payload);
     encode_frame(3, &payload)
+}
+
+#[allow(clippy::cast_possible_truncation)]
+pub fn build_esphome_command_frame(
+    key: u32,
+    domain: Domain,
+    cmd: &EntityCommand,
+    current_on: bool,
+) -> Result<(Vec<u8>, Option<bool>)> {
+    let mut payload = Vec::new();
+    encode_proto_fixed32(1, key, &mut payload);
+    match domain {
+        Domain::Light => {
+            if cmd.action == "set_brightness" {
+                let pct = cmd
+                    .params
+                    .get("brightness")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(100.0)
+                    .clamp(0.0, 100.0);
+                let on = pct > 0.0;
+                encode_proto_bool(2, true, &mut payload); // has_state
+                encode_proto_bool(3, on, &mut payload); // state
+                if on {
+                    encode_proto_bool(4, true, &mut payload); // has_brightness
+                    encode_proto_float(5, (pct / 100.0) as f32, &mut payload); // brightness
+                }
+                return Ok((encode_frame(32, &payload), Some(on)));
+            }
+            let desired_on = match cmd.action.as_str() {
+                "turn_on" => true,
+                "turn_off" => false,
+                "toggle" => !current_on,
+                other => return Err(anyhow!("unsupported ESPHome light action: {other}")),
+            };
+            encode_proto_bool(2, true, &mut payload);
+            encode_proto_bool(3, desired_on, &mut payload);
+            Ok((encode_frame(32, &payload), Some(desired_on)))
+        }
+        Domain::Switch => {
+            let desired_on = match cmd.action.as_str() {
+                "turn_on" => true,
+                "turn_off" => false,
+                "toggle" => !current_on,
+                other => return Err(anyhow!("unsupported ESPHome switch action: {other}")),
+            };
+            encode_proto_bool(2, desired_on, &mut payload);
+            Ok((encode_frame(33, &payload), Some(desired_on)))
+        }
+        Domain::Cover => {
+            match cmd.action.as_str() {
+                "open" => {
+                    encode_proto_bool(4, true, &mut payload); // has_position
+                    encode_proto_float(5, 1.0, &mut payload);
+                }
+                "close" => {
+                    encode_proto_bool(4, true, &mut payload);
+                    encode_proto_float(5, 0.0, &mut payload);
+                }
+                "stop" => {
+                    encode_proto_bool(8, true, &mut payload); // stop
+                }
+                "set_position" => {
+                    let pos = cmd
+                        .params
+                        .get("position")
+                        .and_then(Value::as_f64)
+                        .ok_or_else(|| anyhow!("missing 'position' param"))?
+                        .clamp(0.0, 100.0);
+                    encode_proto_bool(4, true, &mut payload);
+                    encode_proto_float(5, (pos / 100.0) as f32, &mut payload);
+                }
+                other => return Err(anyhow!("unsupported ESPHome cover action: {other}")),
+            }
+            Ok((encode_frame(30, &payload), None))
+        }
+        Domain::Climate => {
+            if cmd.action != "set_temperature" {
+                return Err(anyhow!(
+                    "unsupported ESPHome climate action: {}",
+                    cmd.action
+                ));
+            }
+            let temp = cmd
+                .params
+                .get("temperature")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| anyhow!("missing 'temperature' param"))?;
+            encode_proto_bool(4, true, &mut payload); // has_target_temperature
+            encode_proto_float(5, temp as f32, &mut payload);
+            Ok((encode_frame(48, &payload), None))
+        }
+        _ => Err(anyhow!("entity {} is read-only", cmd.entity_id)),
+    }
 }
 
 enum ProtoVal<'a> {
@@ -196,6 +294,7 @@ pub struct EsphomeBridge {
     node_tx: RwLock<HashMap<String, mpsc::UnboundedSender<Vec<u8>>>>,
     entity_keys: RwLock<HashMap<(String, u32), String>>,
     entity_targets: RwLock<HashMap<String, EsphomeTarget>>,
+    entity_states: RwLock<HashMap<String, bool>>,
     known_devices: RwLock<HashSet<String>>,
     known_entities: RwLock<HashSet<String>>,
 }
@@ -231,6 +330,7 @@ impl EsphomeBridge {
             node_tx: RwLock::new(HashMap::new()),
             entity_keys: RwLock::new(HashMap::new()),
             entity_targets: RwLock::new(HashMap::new()),
+            entity_states: RwLock::new(HashMap::new()),
             known_devices: RwLock::new(HashSet::new()),
             known_entities: RwLock::new(HashSet::new()),
         })
@@ -290,6 +390,12 @@ impl EsphomeBridge {
                 _ => None,
             })
         };
+        let find_varint = |num: u64| -> Option<u64> {
+            fields.iter().find_map(|(n, v)| match (*n == num, v) {
+                (true, ProtoVal::Varint(x)) => Some(*x),
+                _ => None,
+            })
+        };
         let find_bool = |num: u64| -> bool {
             fields
                 .iter()
@@ -306,11 +412,13 @@ impl EsphomeBridge {
         };
 
         match msg_type {
-            12 | 15 | 16 | 17 => {
+            12 | 13 | 15 | 16 | 17 | 46 => {
                 let domain = match msg_type {
                     12 => Domain::BinarySensor,
+                    13 => Domain::Cover,
                     15 => Domain::Light,
                     16 => Domain::Sensor,
+                    46 => Domain::Climate,
                     _ => Domain::Switch,
                 };
                 let Some(key) = find_u32(2) else {
@@ -320,9 +428,18 @@ impl EsphomeBridge {
                 let name = find_str(3)
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| obj_id.clone());
-                let unit = (msg_type == 16)
-                    .then(|| find_str(6).filter(|s| !s.is_empty()))
-                    .flatten();
+                let has_light_brightness = msg_type == 15
+                    && (find_bool(5)
+                        || fields.iter().any(|(n, v)| {
+                            *n == 12 && matches!(v, ProtoVal::Varint(x) if (*x & 2) != 0 || *x > 1)
+                        }));
+                let unit = match msg_type {
+                    16 => find_str(6).filter(|s| !s.is_empty()),
+                    13 => Some("%".to_string()),
+                    15 if has_light_brightness => Some("%".to_string()),
+                    46 => Some("°C".to_string()),
+                    _ => None,
+                };
                 let entity_id = format!(
                     "{}.{}_{}",
                     domain.as_str(),
@@ -331,8 +448,23 @@ impl EsphomeBridge {
                 );
                 let now = Utc::now();
                 let caps = match domain {
-                    Domain::Switch | Domain::Light => vec!["on_off".to_string()],
+                    Domain::Switch => vec!["on_off".to_string()],
+                    Domain::Light => {
+                        let mut c = vec!["on_off".to_string()];
+                        if has_light_brightness {
+                            c.push("brightness".to_string());
+                        }
+                        c
+                    }
+                    Domain::Cover => vec!["open_close".to_string(), "position".to_string()],
+                    Domain::Climate => vec!["setpoint".to_string()],
                     _ => vec![],
+                };
+                let state = match domain {
+                    Domain::Sensor => "0",
+                    Domain::Cover => "closed",
+                    Domain::Climate => "auto",
+                    _ => "off",
                 };
                 let entity = Entity {
                     id: entity_id.clone(),
@@ -342,11 +474,7 @@ impl EsphomeBridge {
                     protocol: Protocol::Esphome,
                     name,
                     domain,
-                    state: if matches!(domain, Domain::Sensor) {
-                        "0".to_string()
-                    } else {
-                        "off".to_string()
-                    },
+                    state: state.to_string(),
                     numeric_value: None,
                     unit,
                     attributes: json!({ "key": key, "object_id": obj_id }),
@@ -387,14 +515,30 @@ impl EsphomeBridge {
                     return;
                 };
                 let on = find_bool(2);
-                let num = matches!(msg_type, 21).then_some(if on { 1.0 } else { 0.0 });
+                self.entity_states
+                    .write()
+                    .await
+                    .insert(entity_id.clone(), on);
+                let (num, patch) = if msg_type == 24 {
+                    if let Some(b) = find_f32(3) {
+                        let pct = (b * 100.0).clamp(0.0, 100.0).round();
+                        (Some(pct), Some(json!({ "brightness": pct })))
+                    } else {
+                        (None, None)
+                    }
+                } else {
+                    (
+                        matches!(msg_type, 21).then_some(if on { 1.0 } else { 0.0 }),
+                        None,
+                    )
+                };
                 if let Some(updated) = ctx
                     .registry
                     .update_entity_state(
                         &entity_id,
                         if on { "on" } else { "off" }.to_string(),
                         num,
-                        None,
+                        patch,
                         &self.id,
                     )
                     .await
@@ -414,6 +558,114 @@ impl EsphomeBridge {
                         .await
                     {
                         warn!(bridge = %self.id, entity = %entity_id, error = %err, "failed to record esphome history");
+                    }
+                }
+            }
+            22 => {
+                let Some(key) = find_u32(1) else {
+                    return;
+                };
+                let Some(entity_id) = self
+                    .entity_keys
+                    .read()
+                    .await
+                    .get(&(node.id.clone(), key))
+                    .cloned()
+                else {
+                    return;
+                };
+                let pct = find_f32(3).map_or(0.0, |p| (p * 100.0).clamp(0.0, 100.0).round());
+                let state = if pct > 0.0 { "open" } else { "closed" };
+                if let Some(updated) = ctx
+                    .registry
+                    .update_entity_state(
+                        &entity_id,
+                        state.to_string(),
+                        Some(pct),
+                        Some(json!({ "position": pct })),
+                        &self.id,
+                    )
+                    .await
+                {
+                    if let Err(err) = ctx.store.upsert_entity(&updated).await {
+                        warn!(bridge = %self.id, entity = %updated.id, error = %err, "failed to update esphome cover");
+                    }
+                    if let Err(err) = ctx
+                        .store
+                        .record_history(&HistoryPoint {
+                            recorded_at: updated.last_updated,
+                            entity_id: updated.id,
+                            state: updated.state,
+                            numeric_value: updated.numeric_value,
+                            attributes: updated.attributes,
+                        })
+                        .await
+                    {
+                        warn!(bridge = %self.id, entity = %entity_id, error = %err, "failed to record esphome cover history");
+                    }
+                }
+            }
+            47 => {
+                let Some(key) = find_u32(1) else {
+                    return;
+                };
+                let Some(entity_id) = self
+                    .entity_keys
+                    .read()
+                    .await
+                    .get(&(node.id.clone(), key))
+                    .cloned()
+                else {
+                    return;
+                };
+                let mode = match find_varint(2).unwrap_or(1) {
+                    0 => "off",
+                    2 => "cool",
+                    3 => "heat",
+                    _ => "auto",
+                };
+                let current = find_f32(3).map(|t| (t * 10.0).round() / 10.0);
+                let target = find_f32(4).map(|t| (t * 10.0).round() / 10.0);
+                let action = match find_varint(7).unwrap_or(4) {
+                    0 => "Off",
+                    2 => "Cooling",
+                    3 => "Heating",
+                    _ => "Idle",
+                };
+                let mut patch = serde_json::Map::new();
+                patch.insert("action".to_string(), json!(action));
+                if let Some(c) = current {
+                    patch.insert("current".to_string(), json!(c));
+                }
+                if let Some(t) = target {
+                    patch.insert("target".to_string(), json!(t));
+                }
+                if let Some(updated) = ctx
+                    .registry
+                    .update_entity_state(
+                        &entity_id,
+                        mode.to_string(),
+                        current.or(target),
+                        Some(Value::Object(patch)),
+                        &self.id,
+                    )
+                    .await
+                {
+                    if let Err(err) = ctx.store.upsert_entity(&updated).await {
+                        warn!(bridge = %self.id, entity = %updated.id, error = %err, "failed to update esphome climate");
+                    }
+                    if let Err(err) = ctx
+                        .store
+                        .record_history(&HistoryPoint {
+                            recorded_at: updated.last_updated,
+                            entity_id: updated.id,
+                            state: updated.state,
+                            numeric_value: updated.numeric_value,
+                            attributes: updated.attributes,
+                        })
+                        .await
+                    {
+                        warn!(bridge = %self.id, entity = %entity_id, error = %err, "failed to record esphome climate history");
                     }
                 }
             }
@@ -635,26 +887,22 @@ impl ProtocolBridge for EsphomeBridge {
             .cloned()
             .ok_or_else(|| anyhow!("ESPHome node '{}' is offline", target.node_id))?;
 
-        let desired_on = match cmd.action.as_str() {
-            "turn_on" => true,
-            "turn_off" => false,
-            other => return Err(anyhow!("unsupported ESPHome action: {other}")),
-        };
-        let mut payload = Vec::new();
-        encode_proto_fixed32(1, target.key, &mut payload);
-        let msg_type = match target.domain {
-            Domain::Light => {
-                encode_proto_bool(2, true, &mut payload); // has_state
-                encode_proto_bool(3, desired_on, &mut payload); // state
-                32
-            }
-            Domain::Switch => {
-                encode_proto_bool(2, desired_on, &mut payload); // state
-                33
-            }
-            _ => return Err(anyhow!("entity {} is read-only", cmd.entity_id)),
-        };
-        tx.send(encode_frame(msg_type, &payload))?;
+        let current_on = self
+            .entity_states
+            .read()
+            .await
+            .get(&cmd.entity_id)
+            .copied()
+            .unwrap_or(false);
+        let (frame, next_on) =
+            build_esphome_command_frame(target.key, target.domain, cmd, current_on)?;
+        if let Some(on) = next_on {
+            self.entity_states
+                .write()
+                .await
+                .insert(cmd.entity_id.clone(), on);
+        }
+        tx.send(frame)?;
         Ok(())
     }
 

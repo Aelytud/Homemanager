@@ -3,9 +3,13 @@ import type {
   ApiTokenItem,
   AreaItem,
   AutomationItem,
+  BridgeConfigItem,
+  BridgeItem,
   DashboardLayoutResponse,
   DashboardWidgetDto,
+  DeviceItem,
   EnergyDashboard,
+  EntityItem,
   SceneItem
 } from '../types/homemanager.js';
 
@@ -57,6 +61,36 @@ export const homeApi = {
   },
   deleteScene(id: string): Promise<void> {
     return api.delete(`/api/v1/scenes/${id}`);
+  },
+  updateDevice(
+    id: string,
+    body: { name?: string; areaId?: string | null }
+  ): Promise<{ device: DeviceItem }> {
+    return api.patch(`/api/v1/devices/${encodeURIComponent(id)}`, body);
+  },
+  deleteDevice(id: string): Promise<void> {
+    return api.delete(`/api/v1/devices/${encodeURIComponent(id)}`);
+  },
+  updateEntity(
+    id: string,
+    body: { name?: string; areaId?: string | null; energyRole?: string | null }
+  ): Promise<{ entity: EntityItem }> {
+    return api.patch(`/api/v1/entities/${encodeURIComponent(id)}`, body);
+  },
+  deleteEntity(id: string): Promise<void> {
+    return api.delete(`/api/v1/entities/${encodeURIComponent(id)}`);
+  },
+  listBridgeConfigs(): Promise<{ configs: BridgeConfigItem[] }> {
+    return api.get<{ configs: BridgeConfigItem[] }>('/api/v1/bridges/configs');
+  },
+  updateBridgeConfig(
+    id: string,
+    body: { enabled: boolean; endpoint: string; config: Record<string, unknown> }
+  ): Promise<{ bridge: BridgeItem }> {
+    return api.put(`/api/v1/bridges/${encodeURIComponent(id)}/config`, body);
+  },
+  deleteBridgeConfig(id: string): Promise<{ bridge: BridgeItem }> {
+    return api.delete(`/api/v1/bridges/${encodeURIComponent(id)}/config`);
   }
 };
 

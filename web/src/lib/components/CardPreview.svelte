@@ -1,5 +1,8 @@
 <script lang="ts">
   import HomeCard, { type HomeCardItem } from './HomeCard.svelte';
+  import { setContext } from 'svelte';
+  // Previews never save anything (and must not show the edit button).
+  setContext('hm-dashboard', undefined);
 
   /**
    * A real card, drawn at the size it gets on the dashboard and scaled down to fit the box.

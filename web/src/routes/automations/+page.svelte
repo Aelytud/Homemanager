@@ -1,6 +1,6 @@
 <script lang="ts">
+  import AutomationCard from '$lib/components/AutomationCard.svelte';
   import {
-    Badge,
     Button,
     Card,
     ConfirmDialog,
@@ -12,11 +12,12 @@
     Tabs,
     Switch,
     Table,
+    errorMessage,
     pushToast,
     type TabItem,
     type TableColumn
   } from '@aelytud/kronos-ui';
-  import { errorMessage } from '@aelytud/kronos-ui';
+  import { formatRunDetail, formatRunStatus } from '$lib/entity.js';
   import { session } from '$lib/state/session.svelte.js';
   import {
     activateScene,
@@ -27,9 +28,7 @@
     removeAutomation,
     removeScene,
     saveAutomation,
-    saveScene,
-    toggleAutomation,
-    triggerAutomation
+    saveScene
   } from '$lib/state/home.svelte.js';
   import type {
     ActionDef,
@@ -64,7 +63,7 @@
     name: '',
     description: '',
     enabled: true,
-    triggers: [{ type: 'state', entity_id: 'binary_sensor.living_motion', to: 'on' }],
+    triggers: [{ type: 'state', entity_id: '', to: 'on' }],
     conditions: [],
     actions: [{ type: 'log', level: 'info', message: '' }]
   });
@@ -78,7 +77,7 @@
     id: '',
     name: '',
     description: '',
-    entities: [{ entity_id: 'light.living_ceiling', action: 'turn_on', params: { brightness: 60 } }]
+    entities: [{ entity_id: '', action: 'turn_on', params: { brightness: 60 } }]
   });
   let savingScene = $state(false);
   let deleteSceneTarget = $state<SceneItem | null>(null);
@@ -97,7 +96,7 @@
       triggers: [
         {
           type: 'state',
-          entity_id: entities[0]?.id ?? 'binary_sensor.living_motion',
+          entity_id: entities[0]?.id ?? '',
           to: 'on'
         }
       ],
@@ -226,8 +225,8 @@
     { key: 'executedAt', label: 'When', width: '160px', mono: true, text: (r) => r.executedAt.slice(0, 19).replace('T', ' ') },
     { key: 'automationName', label: 'Automation', sortable: true, text: (r) => r.automationName },
     { key: 'triggerSource', label: 'Trigger', text: (r) => r.triggerSource },
-    { key: 'status', label: 'Status', text: (r) => r.status },
-    { key: 'detail', label: 'Detail', truncate: true, text: (r) => r.detail }
+    { key: 'status', label: 'Status', text: (r) => formatRunStatus(r.status) },
+    { key: 'detail', label: 'Detail', truncate: true, text: (r) => formatRunDetail(r.detail) }
   ];
 </script>
 
@@ -253,48 +252,9 @@
       {#if automations.length === 0}
         <EmptyState title="No automations yet" description="Create your first trigger-and-action rule." />
       {:else}
-        <div class="h-control-stack">
+        <div class="h-auto-list">
           {#each automations as auto (auto.id)}
-            <Card title={auto.name} description={auto.description}>
-              {#snippet aside()}
-                <div style="display: flex; align-items: center; gap: var(--space-2)">
-                  <Switch
-                    label="Enabled"
-                    hideLabel
-                    checked={auto.enabled}
-                    disabled={!canTrigger}
-                    onchange={(next) => void toggleAutomation(auto.id, next)}
-                  />
-                  <Button
-                    size="sm"
-                    variant="success"
-                    icon="play"
-                    disabled={!canTrigger}
-                    onclick={() => void triggerAutomation(auto.id)}
-                  >
-                    Run
-                  </Button>
-                  {#if canWrite}
-                    <Button size="sm" variant="ghost" icon="pencil" onclick={() => openEditAutomation(auto)}>
-                      Edit
-                    </Button>
-                    <Button size="sm" variant="ghost" icon="trash" onclick={() => (deleteAutoTarget = auto)}>
-                      Delete
-                    </Button>
-                  {/if}
-                </div>
-              {/snippet}
-              <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px">
-                <span style="color: var(--sky); font-weight: 500">When</span>
-                <span style="color: var(--ink-muted)">{auto.triggers.length} trigger{auto.triggers.length === 1 ? '' : 's'}</span>
-                <span style="color: var(--ink-subtle)" aria-hidden="true">→</span>
-                <span style="color: var(--amber); font-weight: 500">If</span>
-                <span style="color: var(--ink-muted)">{auto.conditions.length > 0 ? `${auto.conditions.length} condition${auto.conditions.length === 1 ? '' : 's'}` : 'always'}</span>
-                <span style="color: var(--ink-subtle)" aria-hidden="true">→</span>
-                <span style="color: var(--emerald); font-weight: 500">Then</span>
-                <span style="color: var(--ink-muted)">{auto.actions.length} action{auto.actions.length === 1 ? '' : 's'}</span>
-              </div>
-            </Card>
+            <AutomationCard {auto} {canTrigger} {canWrite} onedit={() => openEditAutomation(auto)} ondelete={() => (deleteAutoTarget = auto)} />
           {/each}
         </div>
       {/if}
@@ -310,7 +270,7 @@
                   <div style="display: flex; flex-wrap: wrap; gap: var(--space-2)">
                   <Button
                     size="sm"
-                    variant="success"
+                    variant="secondary"
                     icon="zap"
                     disabled={!canTrigger}
                     onclick={() => void activateScene(scene.id)}
@@ -543,3 +503,7 @@
   }}
   onclose={() => (deleteSceneTarget = null)}
 />
+
+<style>
+  .h-auto-list { display: flex; flex-direction: column; gap: 10px; }
+</style>

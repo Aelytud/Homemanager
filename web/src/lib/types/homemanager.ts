@@ -4,9 +4,7 @@ import type {
   MetricItem,
   SemanticColor,
   TimelineItem,
-  Tone,
-  TopoLink,
-  TopoNodeKind
+  Tone
 } from '@aelytud/kronos-ui';
 
 export type Protocol = 'matter' | 'zigbee' | 'zwave' | 'esphome' | 'mqtt' | 'virtual';
@@ -26,6 +24,7 @@ export type Domain =
 export interface InstanceInfo {
   name: string;
   subtitle: string;
+  timezone?: string;
   storage: string;
 }
 
@@ -97,6 +96,15 @@ export interface BridgeItem {
   lastUpdated: string;
 }
 
+export interface BridgeConfigItem {
+  id: string;
+  protocol: Protocol;
+  endpoint: string;
+  enabled: boolean;
+  config: Record<string, unknown>;
+  updatedAt: string;
+}
+
 export type TriggerDef =
   | { type: 'state'; entity_id: string; from?: string | null; to: string }
   | { type: 'numeric_state'; entity_id: string; above?: number | null; below?: number | null }
@@ -166,9 +174,17 @@ export interface TimelineEntry {
   live: boolean;
 }
 
+export interface BridgeUptimeItem {
+  id: string;
+  label: string;
+  status: string;
+  percent: string;
+  events: Array<{ at: string; state: string; detail: string }>;
+  days: Array<string | { state: string; detail: string }>;
+}
+
 export interface OverviewResponse {
   summary: {
-    onlineDevices: number;
     devices: number;
     entities: number;
     degraded: number;
@@ -188,8 +204,8 @@ export interface OverviewResponse {
     energyTodayKwh: number;
     energyDeltaPct: number;
   };
-  keyMetrics: MetricItem[];
-  uptime: Array<'up' | 'degraded' | 'down' | 'none'>;
+  keyMetrics: Array<Omit<MetricItem, 'value'> & { value: string | number | null }>;
+  uptime: BridgeUptimeItem[];
   timeline: TimelineEntry[];
 }
 
@@ -260,57 +276,6 @@ export interface DashboardLayoutResponse {
   position: number;
   widgets: DashboardWidgetDto[];
   updatedAt: string;
-}
-
-export interface RawTopoNode {
-  id: string;
-  name: string;
-  x: number;
-  y: number;
-  kind: string;
-  kindLabel: string;
-  addr: string;
-  facts: string;
-  status?: { tone?: Tone; label: string } | null;
-  meters: Array<{ label: string; value: number }>;
-  protocol: Protocol;
-  areaId?: string | null;
-}
-
-export interface RawTopoLink {
-  from: string;
-  to: string;
-  points: Array<[number, number]>;
-  speed: string;
-  state: string;
-  label?: string | null;
-  ports: [string, string];
-  rate: string;
-  flow?: number | null;
-}
-
-export interface TopologyGraph {
-  zones: Array<{ x: number; y: number; w: number; h: number; label: string }>;
-  nodes: RawTopoNode[];
-  links: RawTopoLink[];
-}
-
-export function toTopoNodeKind(kind: string): TopoNodeKind {
-  return kind as TopoNodeKind;
-}
-
-export function toTopoLink(link: RawTopoLink): TopoLink {
-  return {
-    from: link.from,
-    to: link.to,
-    points: link.points,
-    speed: link.speed as TopoLink['speed'],
-    state: link.state as TopoLink['state'],
-    label: link.label ?? undefined,
-    ports: link.ports,
-    rate: link.rate,
-    flow: link.flow ?? undefined
-  };
 }
 
 export function toTimelineItems(entries: TimelineEntry[]): TimelineItem[] {

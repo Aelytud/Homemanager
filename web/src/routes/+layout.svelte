@@ -1,29 +1,50 @@
 <script lang="ts">
-  import { installKeyNav } from '@aelytud/kronos-ui';
+  import {
+    Callout,
+    EmptyState,
+    KronosShell,
+    ToastViewport,
+    installKeyNav,
+    kronosApps,
+    pageTransition,
+    pushToast,
+    type CommandGroup,
+    type NavGroupDef,
+    type NotificationItem
+  } from '@aelytud/kronos-ui';
+  import { env as publicEnv } from '$env/dynamic/public';
   import '../app.css';
   import type { Snippet } from 'svelte';
   import { page } from '$app/state';
-  import {
-    Callout,
-    DataSourceBanner,
-    EmptyState,
-    KronosShell,
-    Status,
-    ToastViewport,
-    type CommandGroup,
-    type NavGroupDef
-  } from '@aelytud/kronos-ui';
-  import { goto } from '$app/navigation';
+  import { goto, onNavigate } from '$app/navigation';
   import { api } from '$lib/api/client.js';
+  import { formatRunDetail, formatRunStatus, isRunError } from '$lib/entity.js';
   import { session } from '$lib/state/session.svelte.js';
   import {
     connectWs,
     disconnectWs,
+    getBridges,
+    getDevices,
+    getEntities,
     getOverview,
+    getRuns,
     isWsConnected,
     refreshAll
   } from '$lib/state/home.svelte.js';
   import type { InstanceInfo } from '$lib/types/homemanager.js';
+
+  const kronosAppList = kronosApps(publicEnv.PUBLIC_KRONOS_APPS);
+
+  // The live connection is only worth a word when it drops or comes back.
+  let wsWasUp = false;
+  let wsSeenDown = false;
+  $effect(() => {
+    const up = wsUp;
+    if (wsWasUp && !up) pushToast({ title: 'Connection lost', description: 'Trying to reconnect. Switches may not react until then.', tone: 'warning' });
+    else if (!wsWasUp && up && wsSeenDown) pushToast({ title: 'Connected again', tone: 'success' });
+    if (!up && wsWasUp) wsSeenDown = true;
+    wsWasUp = up;
+  });
 
   let { children }: { children: Snippet } = $props();
 
@@ -53,10 +74,97 @@
       )
   );
 
+  let readIds = $state<Set<string>>(new Set());
+  let dismissedIds = $state<Set<string>>(new Set());
+
+  const notifications = $derived.by<NotificationItem[]>(() => {
+    const items: NotificationItem[] = [];
+    for (const b of getBridges()) {
+      if (b.enabled && (b.status === 'offline' || b.status === 'degraded')) {
+        items.push({
+          id: `bridge:${b.id}`,
+          title: `${b.name} ${b.status}`,
+          detail: b.detail || undefined,
+          time: Date.parse(b.lastUpdated) || Date.now(),
+          tone: b.status === 'offline' ? 'danger' : 'warning',
+          status: b.status,
+          href: '/settings?tab=integrations'
+        });
+      }
+    }
+    for (const d of getDevices()) {
+      if (d.status === 'offline' || d.status === 'degraded') {
+        items.push({
+          id: `device:${d.id}`,
+          title: `${d.name} is ${d.status}`,
+          detail: `${d.protocol} · ${d.model}`,
+          time: Date.parse(d.lastSeen) || Date.now(),
+          tone: d.status === 'offline' ? 'danger' : 'warning',
+          status: d.status,
+          href: '/devices'
+        });
+      }
+      if (typeof d.batteryPct === 'number' && d.batteryPct < 15) {
+        items.push({
+          id: `battery:${d.id}`,
+          title: `Battery low: ${d.name}`,
+          detail: `${d.batteryPct} % remaining`,
+          time: Date.parse(d.lastSeen) || Date.now(),
+          tone: 'warning',
+          href: '/devices'
+        });
+      }
+    }
+    for (const e of getEntities()) {
+      const cls = String(e.attributes.device_class ?? '');
+      if (e.domain === 'lock' && e.state !== 'locked') {
+        items.push({
+          id: `entity:${e.id}`,
+          title: `${e.name} is unlocked`,
+          time: Date.parse(e.lastChanged) || Date.now(),
+          tone: 'warning',
+          href: '/devices'
+        });
+      } else if (e.domain === 'binary_sensor' && cls.includes('door') && e.state === 'on') {
+        items.push({
+          id: `entity:${e.id}`,
+          title: `${e.name} is open`,
+          time: Date.parse(e.lastChanged) || Date.now(),
+          tone: 'warning',
+          href: '/devices'
+        });
+      } else if (e.unit === 'ppm' && (e.numericValue ?? 0) >= 1000) {
+        items.push({
+          id: `entity:${e.id}`,
+          title: `${e.name} high (${Math.round(e.numericValue ?? 0)} ppm)`,
+          detail: 'Open a window to ventilate.',
+          time: Date.parse(e.lastChanged) || Date.now(),
+          tone: 'warning',
+          href: '/devices'
+        });
+      }
+    }
+    for (const r of getRuns().filter((run) => isRunError(run.status)).slice(0, 5)) {
+      items.push({
+        id: `run:${r.id}`,
+        title: `Automation "${r.automationName}" ${formatRunStatus(r.status)}`,
+        detail: formatRunDetail(r.detail) || undefined,
+        time: Date.parse(r.executedAt) || Date.now(),
+        tone: r.status === 'cancelled' ? 'warning' : 'danger',
+        status: formatRunStatus(r.status),
+        href: '/automations'
+      });
+    }
+    return items
+      .filter((n) => !dismissedIds.has(n.id))
+      .map((n) => ({ ...n, read: readIds.has(n.id) }))
+      .sort((a, b) => b.time - a.time);
+  });
+
   $effect(() => {
     void session.load().then((p) => {
       if (!p && !isLogin) {
-        void goto(`/login?returnTo=${encodeURIComponent(page.url.pathname + page.url.search)}`);
+        void goto(`/login?return_to=${encodeURIComponent(page.url.pathname + page.url.search)}`);
         return;
       }
       if (p) {
@@ -153,16 +261,25 @@
 
   // Arrows or WASD move, E or Enter presses, Q closes or goes back.
   $effect(() => installKeyNav({ onQuit: () => { const p = location.pathname; if (p.startsWith('/display')) void goto('/'); else if (p !== '/') history.back(); } }));
-</script>
 
-<!-- TEMPORARY: mock/live data switch for local testing -->
-<DataSourceBanner />
+  // Pages rise in softly instead of popping (kit motion helper).
+  onNavigate(pageTransition);
+</script>
 
 {#if isLogin || isDisplay}
   {@render children()}
 {:else}
   <KronosShell
     appId="homemanager"
+    apps={kronosAppList}
+    {notifications}
+    onNotificationsRead={(ids) => (readIds = new Set([...readIds, ...ids]))}
+    onNotificationsUnread={(id) => {
+      const next = new Set(readIds);
+      next.delete(id);
+      readIds = next;
+    }}
+    onNotificationsDismiss={(ids) => (dismissedIds = new Set([...dismissedIds, ...ids]))}
     appName={instance.name}
     appSub={instance.subtitle}
     showRail={false}
@@ -176,12 +293,7 @@
       void session.logout();
     }}
   >
-    {#snippet logo()}<img src="/logo.svg" alt="" width="24" height="24" />{/snippet}
-    {#snippet topbar()}
-      <Status tone={wsUp ? 'success' : 'warning'}>
-        {wsUp ? 'Live' : 'Reconnecting'}
-      </Status>
-    {/snippet}
+    {#snippet logo()}<img src="/logo.svg" alt="" width="32" height="32" />{/snippet}
 
     {#if session.user && !hasAnyPermission}
       <div class="h-settings-body" style="padding-top: var(--space-6)">

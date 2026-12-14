@@ -82,10 +82,18 @@ impl StateStore for MemoryStore {
         let cutoff = now - lookback;
         let prev_cutoff = cutoff - lookback;
 
+        let home_entity_id = {
+            let entities = self.entities.read().await;
+            entities
+                .values()
+                .find(|e| e.attributes.get("energy_role").and_then(|v| v.as_str()) == Some("home"))
+                .map_or_else(|| "sensor.home_power".to_string(), |e| e.id.clone())
+        };
+
         let hist = self.history.read().await;
         let mut series_pts: Vec<(DateTime<Utc>, f64)> = hist
             .iter()
-            .filter(|p| p.entity_id == "sensor.home_power" && p.recorded_at >= cutoff)
+            .filter(|p| p.entity_id == home_entity_id && p.recorded_at >= cutoff)
             .filter_map(|p| p.numeric_value.map(|v| (p.recorded_at, v)))
             .collect();
         series_pts.sort_by_key(|(ts, _)| *ts);
@@ -93,7 +101,7 @@ impl StateStore for MemoryStore {
         let mut prev_pts: Vec<(DateTime<Utc>, f64)> = hist
             .iter()
             .filter(|p| {
-                p.entity_id == "sensor.home_power"
+                p.entity_id == home_entity_id
                     && p.recorded_at >= prev_cutoff
                     && p.recorded_at < cutoff
             })
@@ -122,13 +130,12 @@ impl StateStore for MemoryStore {
         let mut current_w = Vec::with_capacity(series_pts.len());
         let mut yesterday_w = Vec::with_capacity(series_pts.len());
 
-        for (i, (ts, val)) in series_pts.iter().enumerate() {
-            let lbl = if i % 16 == 0 {
-                ts.format("%H:%M").to_string()
-            } else {
-                String::new()
-            };
-            labels.push(lbl);
+        let fmt = match range {
+            HistoryRange::Day7 | HistoryRange::Day30 => "%m-%d %H:%M",
+            HistoryRange::Hour1 | HistoryRange::Hour24 => "%H:%M",
+        };
+        for (ts, val) in &series_pts {
+            labels.push(ts.format(fmt).to_string());
             current_w.push(val.round());
             let target_prev = *ts - lookback;
             let prev = prev_pts
@@ -166,7 +173,7 @@ impl StateStore for MemoryStore {
         let live_power_fallback = {
             let entities = self.entities.read().await;
             entities
-                .get("sensor.home_power")
+                .get(&home_entity_id)
                 .and_then(|e| e.numeric_value)
                 .unwrap_or(0.0)
         };

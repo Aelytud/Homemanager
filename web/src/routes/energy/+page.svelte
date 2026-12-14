@@ -2,21 +2,15 @@
   import {
     AreaChart,
     BarChart,
-    BarGauge,
-    Card,
     ChartPanel,
-    Gauge,
-    KpiStrip,
     PageHeader,
     TimeRangePicker,
     type AreaSeries,
     type BarDatum,
-    type BarGaugeItem,
     type BarStack,
-    type KpiItem,
     type RangeOption
   } from '@aelytud/kronos-ui';
-  import { getEnergy, getOverview, refreshEnergy } from '$lib/state/home.svelte.js';
+  import { getEnergy, getOverview, refreshEnergy, refreshOverview } from '$lib/state/home.svelte.js';
   import EnergyFlow from '$lib/components/EnergyFlow.svelte';
 
   let range = $state<'day' | 'week' | 'month'>('day');
@@ -34,10 +28,11 @@
 
   async function selectRange(next: string): Promise<void> {
     const valid = next === 'week' || next === 'month' ? next : 'day';
+    const ovRange = valid === 'week' ? '7d' : valid === 'month' ? '30d' : '24h';
     range = valid;
     loading = true;
     try {
-      await refreshEnergy(valid);
+      await Promise.all([refreshEnergy(valid), refreshOverview(ovRange)]);
     } finally {
       loading = false;
     }
@@ -57,33 +52,12 @@
     return () => clearInterval(timer);
   });
 
-  const kpis = $derived<KpiItem[]>([
-    {
-      label: 'Solar produced',
-      value: (energy?.totals.solarKwh ?? 0).toFixed(1),
-      unit: 'kWh'
-    },
-    {
-      label: 'Home consumed',
-      value: (energy?.totals.homeKwh ?? 0).toFixed(1),
-      unit: 'kWh'
-    },
-    {
-      label: 'Grid imported',
-      value: (energy?.totals.gridImportKwh ?? 0).toFixed(1),
-      unit: 'kWh'
-    },
-    {
-      label: 'Grid exported',
-      value: (energy?.totals.gridExportKwh ?? 0).toFixed(1),
-      unit: 'kWh'
-    }
-  ]);
+  const t = $derived(energy?.totals);
 
   const ENERGY_STACKS: BarStack[] = [
-    { name: 'Solar direct', tone: 'amber' },
-    { name: 'Battery discharge', tone: 'emerald' },
-    { name: 'Grid import', tone: 'sky' }
+    { name: 'Solar', tone: 'amber' },
+    { name: 'Battery', tone: 'emerald' },
+    { name: 'Grid', tone: 'sky' }
   ];
 
   const barData = $derived<BarDatum[]>(
@@ -104,32 +78,28 @@
   );
 
   const powerSeries = $derived<AreaSeries[]>([
-    { name: 'Today load', color: 'amber', data: overview?.telemetry.currentW ?? [] },
-    { name: 'Yesterday baseline', color: 'sky', data: overview?.telemetry.yesterdayW ?? [], muted: true }
+    { name: 'Today', color: 'amber', data: overview?.telemetry.currentW ?? [] },
+    { name: 'Yesterday', color: 'sky', data: overview?.telemetry.yesterdayW ?? [], muted: true }
   ]);
 
-  const maxPowerW = $derived(
-    Math.max(500, ...(energy?.byDevice ?? []).map((d) => d.powerW))
-  );
-
-  const deviceGauges = $derived<BarGaugeItem[]>(
-    (energy?.byDevice ?? []).map((d, idx) => ({
-      label: `${d.name} (${d.area})`,
-      value: d.powerW,
-      max: maxPowerW,
-      display: `${Math.round(d.powerW)} W · ${d.energyKwh.toFixed(1)} kWh`,
-      color: idx === 0 ? 'amber' : idx === 1 ? 'teal' : 'sky',
-      warnAt: 0.78,
-      dangerAt: 0.92
-    }))
+  const devicesByPower = $derived((energy?.byDevice ?? []).slice().sort((a, b) => b.powerW - a.powerW));
+  const maxPowerW = $derived(Math.max(1, ...devicesByPower.map((d) => d.powerW)));
+  const kwh = (n: number | undefined) => `${(n ?? 0).toFixed(1)} kWh`;
+  const battery = $derived(
+    energy
+      ? energy.flow.batteryChargeW
+        ? `charging at ${Math.round(energy.flow.batteryChargeW)} W`
+        : energy.flow.batteryDischargeW
+          ? `giving ${Math.round(energy.flow.batteryDischargeW)} W to the home`
+          : 'idle'
+      : ''
   );
 </script>
 
 <div class="u-main-col">
   <PageHeader
-    breadcrumbs={[{ label: 'Energy' }]}
     title="Solar & energy"
-    description="Live photovoltaic generation, battery buffer, grid exchange, and device-level consumption."
+    description="Where the home's power comes from right now, and how the day went."
   >
     {#snippet actions()}
       <TimeRangePicker
@@ -144,113 +114,85 @@
     {/snippet}
   </PageHeader>
 
-  <div class="u-main-body" style="padding: 0 var(--space-6) var(--space-8); display: flex; flex-direction: column; gap: var(--space-5)">
-    <div class="h-energy-hero">
-      <Card title="Power distribution" description="Live flow across solar, battery storage, grid tie, and home load">
+  <div class="u-main-body en">
+    <!-- One focal point: the live flow. Beside it the day in plain words. -->
+    <section class="en-hero">
+      <div class="en-flow" aria-label="Power right now">
         {#if energy}<EnergyFlow flow={energy.flow} />{/if}
-      </Card>
-
-      <div style="display: flex; flex-direction: column; gap: var(--space-4)">
-        <Card title="Self-reliance ratios">
-          <div class="h-energy-gauges">
-            <Gauge
-              value={energy?.totals.selfConsumptionPct ?? 0}
-              min={0}
-              max={100}
-              label="Solar self-consumed"
-              unit="%"
-              tone="info"
-              sub="Stays on site"
-            />
-            <Gauge
-              value={energy?.totals.selfSufficiencyPct ?? 0}
-              min={0}
-              max={100}
-              label="Home self-sufficient"
-              unit="%"
-              tone="success"
-              sub="Non-grid share"
-            />
-          </div>
-        </Card>
-
-        <Card title="Battery reserve" description="Home battery storage">
-          <div style="display: flex; align-items: center; justify-content: space-between; gap: var(--space-4)">
-            <Gauge
-              value={energy?.flow.batterySocPct ?? 0}
-              min={0}
-              max={100}
-              label="State of charge"
-              unit="%"
-              size={112}
-              sub={energy?.flow.batteryChargeW
-                ? `+${Math.round(energy.flow.batteryChargeW)} W charging`
-                : energy?.flow.batteryDischargeW
-                  ? `-${Math.round(energy.flow.batteryDischargeW)} W discharging`
-                  : 'Idle'}
-            />
-            <div style="display: flex; flex-direction: column; gap: var(--space-2); font-size: 13px">
-              <div>
-                <span style="color: var(--ink-muted)">Charged:</span>
-                <span class="u-num" style="font-weight: 500"> {(energy?.totals.batteryChargedKwh ?? 0).toFixed(1)} kWh</span>
-              </div>
-              <div>
-                <span style="color: var(--ink-muted)">Discharged:</span>
-                <span class="u-num" style="font-weight: 500"> {(energy?.totals.batteryDischargedKwh ?? 0).toFixed(1)} kWh</span>
-              </div>
-            </div>
-          </div>
-        </Card>
       </div>
-    </div>
+      {#if energy && t}
+        <div class="en-day">
+          <h2>{range === 'day' ? 'Today' : range === 'week' ? 'Last 7 days' : 'Last 30 days'}</h2>
+          <dl>
+            <div><dt>Solar made</dt><dd>{kwh(t.solarKwh)}</dd></div>
+            <div><dt>Home used</dt><dd>{kwh(t.homeKwh)}</dd></div>
+            <div><dt>Bought from the grid</dt><dd>{kwh(t.gridImportKwh)}</dd></div>
+            <div><dt>Sold to the grid</dt><dd>{kwh(t.gridExportKwh)}</dd></div>
+          </dl>
+          <p class="en-note">
+            The home covered <strong>{Math.round(t.selfSufficiencyPct)} %</strong> of what it used without the grid,
+            and kept {Math.round(t.selfConsumptionPct)} % of the solar power for itself.
+          </p>
+          {#if energy.flow.batterySocPct !== null}
+          {@const soc = energy.flow.batterySocPct}
+          <div class="en-battery">
+            <div class="en-battery-head"><span>Battery {Math.round(soc)} %</span><span>{battery}</span></div>
+            <div class="en-battery-bar"><span style:width="{soc}%"></span></div>
+          </div>
+          {/if}
+        </div>
+      {/if}
+    </section>
 
-    <KpiStrip items={kpis} />
-
-    <ChartPanel
-      title="Energy sources over time"
-      description="Stacked contribution to household energy demand across solar direct, battery buffer, and grid import"
-      live={refreshSec > 0}
-      {loading}
-    >
-      <BarChart
-        label="Energy sources"
-        unit="kWh"
-        data={barData}
-        stack={ENERGY_STACKS}
-        legend
-        height={240}
-        {loading}
-      />
+    <ChartPanel title="Where the power came from" live={refreshSec > 0} {loading}>
+      <BarChart label="Energy sources" unit="kWh" data={barData} stack={ENERGY_STACKS} legend stats={false} height={220} {loading} />
     </ChartPanel>
 
-    <div class="h-form-grid">
-      <ChartPanel
-        title="Home demand profile"
-        description="Real-time load in Watts compared to yesterday baseline"
-        live={refreshSec > 0}
-        {loading}
-      >
-        <AreaChart
-          label="Load"
-          unit="W"
-          series={powerSeries}
-          labels={overview?.telemetry.labels ?? []}
-          height={230}
-          fill
-          toolbar
-          exportable
-          syncGroup="homemanager-energy"
-          legend="table"
-        />
+    <div class="en-split">
+      <ChartPanel title="Use today and yesterday" live={refreshSec > 0} {loading}>
+        <AreaChart label="Load" unit="W" series={powerSeries} labels={overview?.telemetry.labels ?? []} height={220} fill legend="list" syncGroup="homemanager-energy" />
       </ChartPanel>
 
-      <ChartPanel
-        title="Monitored devices"
-        description="Largest active household electrical loads"
-        {loading}
-      >
-        <BarGauge items={deviceGauges} {loading} />
-      </ChartPanel>
+      <section class="en-users">
+        <h2>Using power now</h2>
+        {#if devicesByPower.length}
+          <ol>
+            {#each devicesByPower as d (d.entityId)}
+              <li>
+                <div class="en-user-head"><span>{d.name}<em>{d.area}</em></span><span>{Math.round(d.powerW)} W</span></div>
+                <div class="en-user-bar"><span style:width="{(d.powerW / maxPowerW) * 100}%"></span></div>
+                <div class="en-user-day">{kwh(d.energyKwh)} so far</div>
+              </li>
+            {/each}
+          </ol>
+        {:else}
+          <p class="en-note">No device reports its power use.</p>
+        {/if}
+      </section>
     </div>
   </div>
 </div>
+
+<style>
+  .en { display: flex; flex-direction: column; gap: var(--space-8); padding: 0 var(--space-6) var(--space-8); }
+  .en-hero { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(280px, 1fr); gap: var(--space-8); align-items: center; }
+  .en-flow { min-width: 0; display: flex; height: clamp(300px, 38vh, 420px); }
+  .en-day h2, .en-users h2 { margin: 0 0 var(--space-3); font-size: 16px; line-height: 24px; font-weight: 600; }
+  .en-day dl { display: grid; margin: 0; }
+  .en-day dl > div { display: flex; justify-content: space-between; gap: var(--space-4); padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 15px; }
+  .en-day dt { color: var(--ink-muted); }
+  .en-day dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 500; }
+  .en-note { margin: var(--space-4) 0 0; font-size: 14px; line-height: 22px; color: var(--ink-muted); }
+  .en-note strong { color: var(--ink); font-weight: 500; }
+  .en-battery { margin-top: var(--space-5); }
+  .en-battery-head, .en-user-head { display: flex; justify-content: space-between; gap: var(--space-3); font-size: 14px; font-variant-numeric: tabular-nums; }
+  .en-battery-head span:last-child { color: var(--ink-muted); }
+  .en-battery-bar, .en-user-bar { height: 6px; margin-top: 6px; border-radius: 3px; background: var(--bg-200); overflow: hidden; }
+  .en-battery-bar span { display: block; height: 100%; border-radius: inherit; background: var(--emerald); }
+  .en-split { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(280px, 1fr); gap: var(--space-8); align-items: start; }
+  .en-users ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-4); }
+  .en-user-head em { margin-left: 8px; font-style: normal; color: var(--ink-subtle); font-size: 13px; }
+  .en-user-bar span { display: block; height: 100%; border-radius: inherit; background: var(--ink-muted); }
+  .en-user-day { margin-top: 4px; font-size: 13px; color: var(--ink-subtle); font-variant-numeric: tabular-nums; }
+  @media (max-width: 960px) { .en-hero, .en-split { grid-template-columns: 1fr; } }
+</style>

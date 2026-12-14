@@ -111,18 +111,26 @@ impl StateStore for PostgresStore {
             HistoryRange::Day30 => "4 hours",
         };
 
+        let home_entity_id: String = sqlx::query_scalar(
+            "SELECT id FROM entities WHERE attributes->>'energy_role' = 'home' LIMIT 1",
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .unwrap_or_else(|| "sensor.home_power".to_string());
+
         let mut cur_pts: Vec<(DateTime<Utc>, f64)> = if self.has_timescale {
             let rows = sqlx::query(
                 "SELECT time_bucket($1::interval, recorded_at) AS bucket,
                         AVG(numeric_value) AS avg_w
                  FROM entity_history
-                 WHERE entity_id = 'sensor.home_power'
-                   AND recorded_at >= $2 AND recorded_at <= $3
+                 WHERE entity_id = $2
+                   AND recorded_at >= $3 AND recorded_at <= $4
                    AND numeric_value IS NOT NULL
                  GROUP BY bucket
                  ORDER BY bucket ASC",
             )
             .bind(bucket)
+            .bind(&home_entity_id)
             .bind(cutoff)
             .bind(now)
             .fetch_all(&self.pool)
@@ -139,12 +147,13 @@ impl StateStore for PostgresStore {
                 "SELECT date_trunc('minute', recorded_at) AS bucket,
                         AVG(numeric_value) AS avg_w
                  FROM entity_history
-                 WHERE entity_id = 'sensor.home_power'
-                   AND recorded_at >= $1 AND recorded_at <= $2
+                 WHERE entity_id = $1
+                   AND recorded_at >= $2 AND recorded_at <= $3
                    AND numeric_value IS NOT NULL
                  GROUP BY bucket
                  ORDER BY bucket ASC",
             )
+            .bind(&home_entity_id)
             .bind(cutoff)
             .bind(now)
             .fetch_all(&self.pool)
@@ -163,12 +172,13 @@ impl StateStore for PostgresStore {
                 "SELECT date_trunc('minute', recorded_at) AS bucket,
                         AVG(numeric_value) AS avg_w
                  FROM entity_history
-                 WHERE entity_id = 'sensor.home_power'
-                   AND recorded_at >= $1 AND recorded_at < $2
+                 WHERE entity_id = $1
+                   AND recorded_at >= $2 AND recorded_at < $3
                    AND numeric_value IS NOT NULL
                  GROUP BY bucket
                  ORDER BY bucket ASC",
             )
+            .bind(&home_entity_id)
             .bind(prev_cutoff)
             .bind(cutoff)
             .fetch_all(&self.pool)
@@ -226,12 +236,12 @@ impl StateStore for PostgresStore {
         let mut labels = Vec::with_capacity(cur_pts.len());
         let mut current_w = Vec::with_capacity(cur_pts.len());
         let mut yesterday_w = Vec::with_capacity(cur_pts.len());
-        for (i, &(ts, val)) in cur_pts.iter().enumerate() {
-            labels.push(if i % 16 == 0 {
-                ts.format("%H:%M").to_string()
-            } else {
-                String::new()
-            });
+        let fmt = match range {
+            HistoryRange::Day7 | HistoryRange::Day30 => "%m-%d %H:%M",
+            HistoryRange::Hour1 | HistoryRange::Hour24 => "%H:%M",
+        };
+        for &(ts, val) in &cur_pts {
+            labels.push(ts.format(fmt).to_string());
             current_w.push(val.round());
             let target_prev = ts - lookback;
             let prev = prev_pts
@@ -248,11 +258,12 @@ impl StateStore for PostgresStore {
             .map_or(now, |naive| naive.and_utc());
         let today_rows = sqlx::query(
             "SELECT recorded_at, numeric_value FROM entity_history
-             WHERE entity_id = 'sensor.home_power'
-               AND recorded_at >= $1 AND recorded_at <= $2
+             WHERE entity_id = $1
+               AND recorded_at >= $2 AND recorded_at <= $3
                AND numeric_value IS NOT NULL
              ORDER BY recorded_at ASC",
         )
+        .bind(&home_entity_id)
         .bind(today_start)
         .bind(now)
         .fetch_all(&self.pool)
@@ -304,9 +315,10 @@ impl StateStore for PostgresStore {
 
         let live_home_w: Option<f64> = sqlx::query_scalar(
             "SELECT numeric_value FROM entity_history
-             WHERE entity_id = 'sensor.home_power' AND numeric_value IS NOT NULL
+             WHERE entity_id = $1 AND numeric_value IS NOT NULL
              ORDER BY recorded_at DESC LIMIT 1",
         )
+        .bind(&home_entity_id)
         .fetch_optional(&self.pool)
         .await?
         .flatten();

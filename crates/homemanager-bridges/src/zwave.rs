@@ -27,6 +27,7 @@ pub struct ZwaveBridge {
     info: RwLock<BridgeInfo>,
     tx_cmd: RwLock<Option<mpsc::UnboundedSender<String>>>,
     entity_nodes: RwLock<HashMap<String, (u64, u64, String)>>,
+    entity_states: RwLock<HashMap<String, bool>>,
     known_devices: RwLock<HashSet<String>>,
     known_entities: RwLock<HashSet<String>>,
 }
@@ -61,6 +62,7 @@ impl ZwaveBridge {
             cfg,
             tx_cmd: RwLock::new(None),
             entity_nodes: RwLock::new(HashMap::new()),
+            entity_states: RwLock::new(HashMap::new()),
             known_devices: RwLock::new(HashSet::new()),
             known_entities: RwLock::new(HashSet::new()),
         })
@@ -344,6 +346,10 @@ impl ZwaveBridge {
                         .write()
                         .await
                         .insert(entity.id.clone(), (node_id, 37, "targetValue".to_string()));
+                    self.entity_states
+                        .write()
+                        .await
+                        .insert(entity.id.clone(), on);
                     self.persist_entity(ctx, &entity).await;
                     created_any = true;
                 } else if cc == 38 && prop == "currentValue" {
@@ -369,6 +375,36 @@ impl ZwaveBridge {
                         .write()
                         .await
                         .insert(entity.id.clone(), (node_id, 38, "targetValue".to_string()));
+                    self.entity_states
+                        .write()
+                        .await
+                        .insert(entity.id.clone(), level > 0);
+                    self.persist_entity(ctx, &entity).await;
+                    created_any = true;
+                } else if cc == 67
+                    && prop == "setpoint"
+                    && let Some(val) = v.get("value").and_then(Value::as_f64)
+                {
+                    let entity = Entity {
+                        id: format!("climate.zwave_{node_id}"),
+                        device_id: dev_id.clone(),
+                        area_id: existing_area.clone(),
+                        bridge_id: self.id.clone(),
+                        protocol: Protocol::Zwave,
+                        name: name.clone(),
+                        domain: Domain::Climate,
+                        state: "auto".to_string(),
+                        numeric_value: Some(val),
+                        unit: Some("°C".to_string()),
+                        attributes: json!({ "node_id": node_id, "cc": 67, "target": val }),
+                        capabilities: vec!["setpoint".to_string()],
+                        last_changed: now,
+                        last_updated: now,
+                    };
+                    self.entity_nodes
+                        .write()
+                        .await
+                        .insert(entity.id.clone(), (node_id, 67, "setpoint".to_string()));
                     self.persist_entity(ctx, &entity).await;
                     created_any = true;
                 } else if cc == 98 && prop == "currentMode" {
@@ -495,6 +531,7 @@ impl ZwaveBridge {
             37 => {
                 if let Some(on) = args.get("newValue").and_then(Value::as_bool) {
                     let id = format!("switch.zwave_{node_id}");
+                    self.entity_states.write().await.insert(id.clone(), on);
                     self.record_state_update(
                         ctx,
                         &id,
@@ -509,6 +546,10 @@ impl ZwaveBridge {
                 if let Some(level) = args.get("newValue").and_then(Value::as_u64) {
                     let pct = ((level.min(99) as f64 / 99.0) * 100.0).round();
                     let id = format!("light.zwave_{node_id}");
+                    self.entity_states
+                        .write()
+                        .await
+                        .insert(id.clone(), level > 0);
                     self.record_state_update(
                         ctx,
                         &id,
@@ -517,6 +558,46 @@ impl ZwaveBridge {
                         Some(json!({ "brightness": pct })),
                     )
                     .await;
+                }
+            }
+            66 => {
+                if let Some(op) = args.get("newValue").and_then(Value::as_u64) {
+                    let action = match op {
+                        1 => "Heating",
+                        2 => "Cooling",
+                        _ => "Idle",
+                    };
+                    let climate_id = format!("climate.zwave_{node_id}");
+                    if let Some(existing) = ctx.registry.get_entity(&climate_id).await {
+                        self.record_state_update(
+                            ctx,
+                            &climate_id,
+                            existing.state,
+                            None,
+                            Some(json!({ "action": action })),
+                        )
+                        .await;
+                    }
+                }
+            }
+            67 => {
+                if let Some(target) = args.get("newValue").and_then(Value::as_f64) {
+                    let climate_id = format!("climate.zwave_{node_id}");
+                    if let Some(existing) = ctx.registry.get_entity(&climate_id).await {
+                        let num = if existing.attributes.get("current").is_some() {
+                            None
+                        } else {
+                            Some(target)
+                        };
+                        self.record_state_update(
+                            ctx,
+                            &climate_id,
+                            existing.state,
+                            num,
+                            Some(json!({ "target": target })),
+                        )
+                        .await;
+                    }
                 }
             }
             98 => {
@@ -539,6 +620,19 @@ impl ZwaveBridge {
                     let id = format!("sensor.zwave_{node_id}_{slug}");
                     self.record_state_update(ctx, &id, format!("{val}"), Some(val), None)
                         .await;
+                    if cc == 49 && slug.contains("temp") {
+                        let climate_id = format!("climate.zwave_{node_id}");
+                        if let Some(existing) = ctx.registry.get_entity(&climate_id).await {
+                            self.record_state_update(
+                                ctx,
+                                &climate_id,
+                                existing.state,
+                                Some(val),
+                                Some(json!({ "current": val })),
+                            )
+                            .await;
+                        }
+                    }
                     if cc == 128
                         && let Some(mut dev) =
                             ctx.registry.get_device(&format!("zwave_{node_id}")).await
@@ -641,11 +735,61 @@ impl ProtocolBridge for ZwaveBridge {
             .cloned()
             .ok_or_else(|| anyhow!("unknown Z-Wave entity {}", cmd.entity_id))?;
 
+        let cur_on = self
+            .entity_states
+            .read()
+            .await
+            .get(&cmd.entity_id)
+            .copied()
+            .unwrap_or(false);
+
         let value = match (cc, cmd.action.as_str()) {
-            (37, "turn_on") => json!(true),
-            (37, "turn_off") => json!(false),
-            (38, "turn_on") => json!(99),
-            (38, "turn_off") | (98, "unlock") => json!(0),
+            (37, "turn_on") => {
+                self.entity_states
+                    .write()
+                    .await
+                    .insert(cmd.entity_id.clone(), true);
+                json!(true)
+            }
+            (37, "turn_off") => {
+                self.entity_states
+                    .write()
+                    .await
+                    .insert(cmd.entity_id.clone(), false);
+                json!(false)
+            }
+            (37, "toggle") => {
+                let next = !cur_on;
+                self.entity_states
+                    .write()
+                    .await
+                    .insert(cmd.entity_id.clone(), next);
+                json!(next)
+            }
+            (38, "turn_on" | "open") => {
+                self.entity_states
+                    .write()
+                    .await
+                    .insert(cmd.entity_id.clone(), true);
+                json!(99)
+            }
+            (38, "turn_off" | "close") | (98, "unlock") => {
+                if cc == 38 {
+                    self.entity_states
+                        .write()
+                        .await
+                        .insert(cmd.entity_id.clone(), false);
+                }
+                json!(0)
+            }
+            (38, "toggle") => {
+                let next = !cur_on;
+                self.entity_states
+                    .write()
+                    .await
+                    .insert(cmd.entity_id.clone(), next);
+                json!(if next { 99 } else { 0 })
+            }
             (38, "set_brightness") => {
                 let pct = cmd
                     .params
@@ -655,17 +799,49 @@ impl ProtocolBridge for ZwaveBridge {
                     .clamp(0.0, 100.0);
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let level = (pct / 100.0 * 99.0).round() as u8;
+                self.entity_states
+                    .write()
+                    .await
+                    .insert(cmd.entity_id.clone(), level > 0);
                 json!(level)
+            }
+            (38, "set_position") => {
+                let pos = cmd
+                    .params
+                    .get("position")
+                    .and_then(Value::as_f64)
+                    .ok_or_else(|| anyhow!("missing 'position' param"))?
+                    .clamp(0.0, 100.0);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let level = (pos / 100.0 * 99.0).round() as u8;
+                self.entity_states
+                    .write()
+                    .await
+                    .insert(cmd.entity_id.clone(), level > 0);
+                json!(level)
+            }
+            (67, "set_temperature") => {
+                let temp = cmd
+                    .params
+                    .get("temperature")
+                    .and_then(Value::as_f64)
+                    .ok_or_else(|| anyhow!("missing 'temperature' param"))?;
+                json!(temp)
             }
             (98, "lock") => json!(255),
             _ => return Err(anyhow!("unsupported zwave action: {}", cmd.action)),
         };
 
+        let value_id = if cc == 67 {
+            json!({ "commandClass": cc, "property": prop, "propertyKey": 1 })
+        } else {
+            json!({ "commandClass": cc, "property": prop })
+        };
         let rpc = json!({
             "messageId": Uuid::new_v4().to_string(),
             "command": "node.set_value",
             "nodeId": node_id,
-            "valueId": { "commandClass": cc, "property": prop },
+            "valueId": value_id,
             "value": value
         });
         tx.send(rpc.to_string())?;

@@ -542,6 +542,98 @@ impl MatterBridge {
                 )
                 .await;
             }
+            (513, 0) => {
+                if let Some(raw) = value.as_f64() {
+                    let temp = (raw / 100.0 * 10.0).round() / 10.0;
+                    let entity_id = format!("climate.matter_{node_id}_ep{ep}");
+                    let existing_state = ctx
+                        .registry
+                        .get_entity(&entity_id)
+                        .await
+                        .map_or_else(|| "auto".to_string(), |e| e.state);
+                    self.record_attr_change(
+                        ctx,
+                        &entity_id,
+                        existing_state,
+                        Some(temp),
+                        Some(json!({ "current": temp })),
+                    )
+                    .await;
+                }
+            }
+            (513, 18) => {
+                if let Some(raw) = value.as_f64() {
+                    let target = (raw / 100.0 * 10.0).round() / 10.0;
+                    let entity_id = format!("climate.matter_{node_id}_ep{ep}");
+                    let existing_state = ctx
+                        .registry
+                        .get_entity(&entity_id)
+                        .await
+                        .map_or_else(|| "auto".to_string(), |e| e.state);
+                    self.record_attr_change(
+                        ctx,
+                        &entity_id,
+                        existing_state,
+                        None,
+                        Some(json!({ "target": target })),
+                    )
+                    .await;
+                }
+            }
+            (513, 28) => {
+                let state = match value.as_u64().unwrap_or(1) {
+                    0 => "off",
+                    3 => "cool",
+                    4 => "heat",
+                    _ => "auto",
+                };
+                self.record_attr_change(
+                    ctx,
+                    &format!("climate.matter_{node_id}_ep{ep}"),
+                    state.to_string(),
+                    None,
+                    None,
+                )
+                .await;
+            }
+            (513, 41) => {
+                let rs = value.as_u64().unwrap_or(0);
+                let action = if rs & 1 != 0 {
+                    "Heating"
+                } else if rs & 2 != 0 {
+                    "Cooling"
+                } else {
+                    "Idle"
+                };
+                let entity_id = format!("climate.matter_{node_id}_ep{ep}");
+                let existing_state = ctx
+                    .registry
+                    .get_entity(&entity_id)
+                    .await
+                    .map_or_else(|| "auto".to_string(), |e| e.state);
+                self.record_attr_change(
+                    ctx,
+                    &entity_id,
+                    existing_state,
+                    None,
+                    Some(json!({ "action": action })),
+                )
+                .await;
+            }
+            (258, 14) => {
+                if let Some(raw) = value.as_f64() {
+                    let pos = (100.0 - raw / 100.0).clamp(0.0, 100.0).round();
+                    let state = if pos > 0.0 { "open" } else { "closed" };
+                    self.record_attr_change(
+                        ctx,
+                        &format!("cover.matter_{node_id}_ep{ep}"),
+                        state.to_string(),
+                        Some(pos),
+                        Some(json!({ "position": pos })),
+                    )
+                    .await;
+                }
+            }
             _ => {}
         }
     }
@@ -554,6 +646,7 @@ pub fn parse_matter_entities(
     attrs: &serde_json::Map<String, Value>,
 ) -> Vec<(Entity, u16)> {
     let mut out = Vec::new();
+    let mut climate_eps = HashSet::new();
     let now = Utc::now();
 
     for (key, val) in attrs {
@@ -699,6 +792,88 @@ pub fn parse_matter_entities(
                 },
                 ep,
             ));
+        } else if cluster == 258 && attr_id == 14 {
+            if let Some(raw) = val.as_f64() {
+                let pos = (100.0 - raw / 100.0).clamp(0.0, 100.0).round();
+                let state = if pos > 0.0 { "open" } else { "closed" };
+                out.push((
+                    Entity {
+                        id: format!("cover.matter_{node_id}_ep{ep}"),
+                        device_id: device_id.to_string(),
+                        area_id: None,
+                        bridge_id: "matter".to_string(),
+                        protocol: Protocol::Matter,
+                        name: label.to_string(),
+                        domain: Domain::Cover,
+                        state: state.to_string(),
+                        numeric_value: Some(pos),
+                        unit: Some("%".into()),
+                        attributes: json!({ "endpoint": ep, "position": pos }),
+                        capabilities: vec!["open_close".to_string(), "position".to_string()],
+                        last_changed: now,
+                        last_updated: now,
+                    },
+                    ep,
+                ));
+            }
+        } else if cluster == 513 && climate_eps.insert(ep) {
+            let current = attrs
+                .get(&format!("{ep}/513/0"))
+                .and_then(Value::as_f64)
+                .map(|raw| (raw / 100.0 * 10.0).round() / 10.0);
+            let target = attrs
+                .get(&format!("{ep}/513/18"))
+                .and_then(Value::as_f64)
+                .map(|raw| (raw / 100.0 * 10.0).round() / 10.0);
+            let state = match attrs
+                .get(&format!("{ep}/513/28"))
+                .and_then(Value::as_u64)
+                .unwrap_or(1)
+            {
+                0 => "off",
+                3 => "cool",
+                4 => "heat",
+                _ => "auto",
+            };
+            let rs = attrs
+                .get(&format!("{ep}/513/41"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let action = if rs & 1 != 0 {
+                "Heating"
+            } else if rs & 2 != 0 {
+                "Cooling"
+            } else {
+                "Idle"
+            };
+            let mut attr_map = serde_json::Map::new();
+            attr_map.insert("endpoint".to_string(), json!(ep));
+            attr_map.insert("action".to_string(), json!(action));
+            if let Some(t) = target {
+                attr_map.insert("target".to_string(), json!(t));
+            }
+            if let Some(c) = current {
+                attr_map.insert("current".to_string(), json!(c));
+            }
+            out.push((
+                Entity {
+                    id: format!("climate.matter_{node_id}_ep{ep}"),
+                    device_id: device_id.to_string(),
+                    area_id: None,
+                    bridge_id: "matter".to_string(),
+                    protocol: Protocol::Matter,
+                    name: label.to_string(),
+                    domain: Domain::Climate,
+                    state: state.to_string(),
+                    numeric_value: current.or(target),
+                    unit: Some("°C".into()),
+                    attributes: Value::Object(attr_map),
+                    capabilities: vec!["setpoint".to_string()],
+                    last_changed: now,
+                    last_updated: now,
+                },
+                ep,
+            ));
         }
     }
 
@@ -759,6 +934,27 @@ impl ProtocolBridge for MatterBridge {
             .copied()
             .ok_or_else(|| anyhow!("unknown matter entity {}", cmd.entity_id))?;
 
+        if cmd.action == "set_temperature" {
+            let temp = cmd
+                .params
+                .get("temperature")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| anyhow!("missing 'temperature' param"))?;
+            #[allow(clippy::cast_possible_truncation)]
+            let centi = (temp * 100.0).round() as i64;
+            let _ = self
+                .send_rpc(
+                    "write_attribute",
+                    Some(json!({
+                        "node_id": node_id,
+                        "attribute_path": format!("{endpoint_id}/513/18"),
+                        "value": centi
+                    })),
+                )
+                .await?;
+            return Ok(());
+        }
+
         let (cluster_id, command_name, payload) = match cmd.action.as_str() {
             "turn_on" => (6, "On", json!({})),
             "turn_off" => (6, "Off", json!({})),
@@ -793,6 +989,24 @@ impl ProtocolBridge for MatterBridge {
             }
             "lock" => (257, "LockDoor", json!({})),
             "unlock" => (257, "UnlockDoor", json!({})),
+            "open" => (258, "UpOrOpen", json!({})),
+            "close" => (258, "DownOrClose", json!({})),
+            "stop" => (258, "StopMotion", json!({})),
+            "set_position" => {
+                let pos = cmd
+                    .params
+                    .get("position")
+                    .and_then(Value::as_f64)
+                    .ok_or_else(|| anyhow!("missing 'position' param"))?
+                    .clamp(0.0, 100.0);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let lift = ((100.0 - pos) * 100.0).round() as u16;
+                (
+                    258,
+                    "GoToLiftPercentage",
+                    json!({ "liftPercent100thsValue": lift }),
+                )
+            }
             other => return Err(anyhow!("unsupported matter command: {other}")),
         };
 
