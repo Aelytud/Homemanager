@@ -478,7 +478,7 @@
 />
 
 <style>
-  .home-body { display: flex; flex-direction: column; gap: var(--space-4); padding: 0 var(--space-6) var(--space-8); }
+  .home-body { display: flex; flex-direction: column; gap: var(--space-4); padding: 0 var(--s-gutter, 32px) var(--space-8); }
   /* At a glance: a line of plain links, warnings in colour; no capsules. */
   .home-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 0; font-size: 14px; line-height: 22px; }
   .home-chip { color: var(--ink-muted); text-decoration: none; font-variant-numeric: tabular-nums; }

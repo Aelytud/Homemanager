@@ -89,10 +89,10 @@
 
   const columns: TableColumn<EntityItem>[] = [
     { key: 'name', label: 'Name', sortable: true, render: nameCell },
-    { key: 'room', label: 'Room', sortable: true, text: (e) => areaById.get(e.areaId ?? '')?.name ?? '—', sortValue: (e) => areaById.get(e.areaId ?? '')?.name ?? '' },
+    { key: 'room', label: 'Room', sortable: true, text: (e) => areaById.get(e.areaId ?? '')?.name ?? 'No room', sortValue: (e) => areaById.get(e.areaId ?? '')?.name ?? '' },
     { key: 'state', label: 'State', text: (e) => stateText(e), live: true },
     { key: 'protocol', label: 'Protocol', mono: true, optional: true },
-    { key: 'battery', label: 'Battery', num: true, optional: true, sortable: true, text: (e) => (deviceById.get(e.deviceId)?.batteryPct != null ? `${deviceById.get(e.deviceId)?.batteryPct} %` : '—'), sortValue: (e) => deviceById.get(e.deviceId)?.batteryPct ?? 999 },
+    { key: 'battery', label: 'Battery', num: true, optional: true, sortable: true, text: (e) => (deviceById.get(e.deviceId)?.batteryPct != null ? `${deviceById.get(e.deviceId)?.batteryPct} %` : ''), sortValue: (e) => deviceById.get(e.deviceId)?.batteryPct ?? 999 },
     { key: 'status', label: 'Device', render: statusCell }
   ];
 
@@ -256,7 +256,7 @@
 
 {#snippet statusCell(e: EntityItem)}
   {@const d = deviceById.get(e.deviceId)}
-  <Status tone={d?.status === 'online' ? 'success' : d?.status === 'offline' ? 'danger' : 'warning'}>{d?.status ?? '—'}</Status>
+  <Status tone={d?.status === 'online' ? 'success' : d?.status === 'offline' ? 'danger' : 'warning'}>{d?.status ?? 'unknown'}</Status>
 {/snippet}
 
 <div style="display: flex; flex: 1; min-width: 0; min-height: 0">
@@ -267,7 +267,7 @@
       description="Everything paired with the home: where it is, how it is connected and whether it answers. Switch things on the Home page."
     />
 
-    <div class="u-main-body" style="padding: 0 var(--space-6) var(--space-8); display: flex; flex-direction: column; gap: var(--space-5)">
+    <div class="u-main-body" style="gap: var(--space-5)">
       <FilterBar
         fields={filterFields}
         bind:filters
@@ -362,10 +362,10 @@
           items={[
             { label: 'State', value: `${selectedEntity.state}${selectedEntity.unit ? ` ${selectedEntity.unit}` : ''}` },
             { label: 'Bridge', value: selectedEntity.bridgeId, mono: true },
-            { label: 'Manufacturer', value: selectedDevice?.manufacturer ?? '—' },
-            { label: 'Model', value: selectedDevice?.model ?? '—' },
-            { label: 'Address', value: selectedDevice?.ieeeOrNodeId ?? '—', mono: true },
-            { label: 'LQI', value: selectedDevice?.lqi != null ? `${selectedDevice.lqi}` : '—' }
+            { label: 'Manufacturer', value: selectedDevice?.manufacturer ?? 'Unknown' },
+            { label: 'Model', value: selectedDevice?.model ?? 'Unknown' },
+            { label: 'Address', value: selectedDevice?.ieeeOrNodeId ?? 'Unknown', mono: true },
+            { label: 'LQI', value: selectedDevice?.lqi != null ? `${selectedDevice.lqi}` : 'Unknown' }
           ]}
         />
 

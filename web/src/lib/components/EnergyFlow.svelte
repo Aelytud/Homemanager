@@ -103,7 +103,7 @@
             <Icon name={ICON[s.key]} size={22} />
           </span>
           <span class="ef-text">
-            <strong>{node(s.key) ? kw(s.w) : '–'}</strong>
+            <strong>{node(s.key) ? kw(s.w) : ''}</strong>
             <span>{NAME[s.key]} · {STATE[s.key](s.w)}{s.key === 'battery' && soc !== null ? ` · ${soc} %` : ''}</span>
           </span>
         </div>
@@ -119,7 +119,7 @@
   <ul class="ef-list">
     <li class="is-home"><Icon name="home" size={16} /><span>Home uses</span><strong>{kw(flow.homeW)}</strong></li>
     {#each spokes as s (s.key)}
-      <li class="is-{s.key}"><Icon name={ICON[s.key]} size={16} /><span>{NAME[s.key]} · {STATE[s.key](s.w)}</span><strong>{node(s.key) ? kw(s.w) : '–'}</strong></li>
+      <li class="is-{s.key}"><Icon name={ICON[s.key]} size={16} /><span>{NAME[s.key]} · {STATE[s.key](s.w)}</span><strong>{node(s.key) ? kw(s.w) : ''}</strong></li>
     {/each}
   </ul>
 </figure>

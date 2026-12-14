@@ -62,7 +62,7 @@
 }
 
 .h-topo-wrap {
-  padding: 0 var(--space-6) var(--space-6);
+  padding: 0 var(--s-gutter, 32px) var(--space-6);
   height: clamp(500px, 68vh, 820px);
   display: flex;
   flex-direction: column;
@@ -75,7 +75,7 @@
 }
 
 .h-settings-body {
-  padding: 0 var(--space-6) var(--space-8);
+  padding: 0 var(--s-gutter, 32px) var(--space-8);
   display: flex;
   flex-direction: column;
   gap: 28px;

@@ -23,7 +23,7 @@ use tracing::{info, warn};
 #[command(
     name = "homemanager",
     version,
-    about = "Homemanager – smart-home & telemetry control plane"
+    about = "Homemanager: smart-home & telemetry control plane"
 )]
 struct Cli {
     /// Path to `homemanager.yaml` (default: `./homemanager.yaml` if present).

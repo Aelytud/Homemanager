@@ -6,7 +6,7 @@
   .muted { color: var(--ink-muted); }
 <\/style>
 
-<div class="big" id="temp">–</div>
+<div class="big" id="temp"></div>
 <div class="muted" id="where">Living room</div>
 
 <\u0073cript>

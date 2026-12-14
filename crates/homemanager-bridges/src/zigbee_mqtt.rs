@@ -964,7 +964,7 @@ impl ProtocolBridge for ZigbeeMqttBridge {
 
     async fn start_pairing(&self, req: PairingRequest) -> Result<PairingResponse> {
         let client = self.client.read().await.clone().ok_or_else(|| {
-            anyhow!("Zigbee2MQTT is offline — enable zigbee_mqtt and start Mosquitto + Zigbee2MQTT")
+            anyhow!("Zigbee2MQTT is offline. Enable zigbee_mqtt and start Mosquitto + Zigbee2MQTT")
         })?;
         let duration = req.duration_sec.unwrap_or(120);
         let topic = format!("{}/bridge/request/permit_join", self.cfg.base_topic);

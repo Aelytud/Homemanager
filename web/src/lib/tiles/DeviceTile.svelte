@@ -39,7 +39,7 @@
         <span class="dt-ic is-heat" class:is-on={entity.attributes.action === 'Heating'}><Icon name={entityIcon(entity)} size={compact ? 18 : 22} /></span>
       {/if}
       <span class="dt-name"><strong>{entity.name}</strong>{#if area}<em>{area}</em>{/if}</span>
-      <span class="dt-val">{dimmable ? (on ? `${entityBrightness(entity)} %` : 'Off') : `now ${entityCurrentTemp(entity)?.toFixed(1) ?? '–'}°`}</span>
+      <span class="dt-val">{dimmable ? (on ? `${entityBrightness(entity)} %` : 'Off') : `now ${entityCurrentTemp(entity)?.toFixed(1) ?? '?'}°`}</span>
     </div>
     <div class="dt-ctl">{#if dimmable}<DimBar {entity} height={compact ? 36 : fill ? undefined : 56} />{:else}<TempStepper {entity} size={compact ? 40 : 64} />{/if}</div>
   </div>

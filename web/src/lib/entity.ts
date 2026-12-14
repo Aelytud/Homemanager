@@ -118,7 +118,7 @@ export function stateText(e: EntityItem): string {
   if (e.domain === 'climate') {
     const cur = entityCurrentTemp(e);
     const tgt = entityTargetTemp(e);
-    return `${cur ?? '–'} °C → ${tgt ?? '–'} °C`;
+    return `${cur ?? '?'} °C → ${tgt ?? '?'} °C`;
   }
   if (e.numericValue != null) {
     if (e.unit === 'W' && Math.abs(e.numericValue) >= 1000) return `${(e.numericValue / 1000).toFixed(2)} kW`;

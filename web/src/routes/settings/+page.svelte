@@ -4,7 +4,6 @@
   import {
     AccessManager,
     ApiTokenManager,
-    Badge,
     Button,
     Card,
     ConfirmDialog,
@@ -304,7 +303,7 @@
             {#each areas as area (area.id)}
               <Card title={area.name} description={`Floor: ${area.floor} · ID: ${area.id}`}>
                 {#if canManageAreas}
-                  <div style="display: flex; gap: var(--space-2)">
+                  <div style="display: flex; gap: var(--space-2); margin-left: -8px">
                     <Button size="sm" variant="ghost" icon="pencil" onclick={() => openEditArea(area)}>Edit</Button>
                     <Button size="sm" variant="ghost" icon="trash" onclick={() => (deleteAreaTarget = area)}>Delete</Button>
                   </div>
@@ -316,10 +315,12 @@
       </Section>
 
       <Section title="Runtime & storage">
-        <SettingRow title="Telemetry backend" description="PostgreSQL & TimescaleDB store for history and energy samples">
-          <Badge tone={overview?.summary.storage.includes('postgres') ? 'success' : 'warning'}>
-            {overview?.summary.storage ?? 'memory'}
-          </Badge>
+        <SettingRow title="History and energy samples" description="Where Homemanager keeps measurements over time.">
+          {#if overview?.summary.storage.includes('postgres')}
+            <span class="h-store">PostgreSQL with TimescaleDB</span>
+          {:else}
+            <span class="h-store is-warn">In memory, lost on restart</span>
+          {/if}
         </SettingRow>
       </Section>
     {:else if tab === 'integrations'}
@@ -496,3 +497,8 @@
   }}
   onclose={() => (deleteAreaTarget = null)}
 />
+
+<style>
+  .h-store { font-size: 14px; color: var(--ink); }
+  .h-store.is-warn { color: var(--warning); }
+</style>

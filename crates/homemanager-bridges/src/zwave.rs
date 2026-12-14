@@ -851,7 +851,7 @@ impl ProtocolBridge for ZwaveBridge {
     async fn start_pairing(&self, _req: PairingRequest) -> Result<PairingResponse> {
         let tx = self.tx_cmd.read().await.clone().ok_or_else(|| {
             anyhow!(
-                "Z-Wave JS UI is offline — enable zwave in homemanager.yaml and start zwave-js-ui"
+                "Z-Wave JS UI is offline. Enable zwave in homemanager.yaml and start zwave-js-ui"
             )
         })?;
         let rpc = json!({

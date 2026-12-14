@@ -151,8 +151,8 @@
             <div><dt>Sold to the grid</dt><dd>{kwh(t.gridExportKwh)}</dd></div>
           </dl>
           <p class="en-note">
-            The home covered <strong>{Math.round(t.selfSufficiencyPct)} %</strong> of what it used without the grid,
-            and kept {Math.round(t.selfConsumptionPct)} % of the solar power for itself.
+            The home covered <strong>{Math.round(t.selfSufficiencyPct)}&nbsp;%</strong> of what it used without the grid,
+            and kept {Math.round(t.selfConsumptionPct)}&nbsp;% of the solar power for itself.
           </p>
           {#if energy.flow.batterySocPct !== null}
           {@const soc = energy.flow.batterySocPct}
@@ -195,7 +195,7 @@
 </div>
 
 <style>
-  .en { display: flex; flex-direction: column; gap: var(--space-8); padding: 0 var(--space-6) var(--space-8); }
+  .en { display: flex; flex-direction: column; gap: var(--space-8); padding: 0 var(--s-gutter, 32px) var(--space-8); }
   .en-none { display: block; padding: var(--space-8); border-radius: var(--radius-lg); background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line); }
   .en-none h2 { margin: 0 0 var(--space-2); font-size: 18px; line-height: 26px; font-weight: 600; }
   .en-none p { margin: 0; max-width: 62ch; color: var(--ink-muted); font-size: 14px; line-height: 22px; }
