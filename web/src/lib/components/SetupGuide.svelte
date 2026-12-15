@@ -5,7 +5,7 @@
    * work, in order, ticks each one off from real data, and takes you straight to the place where
    * it is done. It hides itself once the essentials are done, or when you close it.
    */
-  import { Button, Icon, errorMessage, pushToast } from '@aelytud/kronos-ui';
+  import { AsciiLayer, Button, Icon, errorMessage, pushToast } from '@aelytud/kronos-ui';
   import { getAreas, getBridges, getDevices, getEntities, saveArea } from '$lib/state/home.svelte.js';
   import { session } from '$lib/state/session.svelte.js';
 
@@ -31,6 +31,9 @@
 
   const essentials = $derived([connected, hasRooms, placed]);
   const done = $derived(essentials.filter(Boolean).length);
+  /** The first essential step still open: the one the guide puts forward. */
+  const current = $derived(essentials.indexOf(false));
+  const NEXT = ['Connect your devices', 'Add your rooms', 'Put each device in its room'];
 
   /** How devices reach Homemanager; one bridge per radio or protocol. */
   const WAYS = [
@@ -62,18 +65,23 @@
 
 <section class="sg" aria-labelledby="sg-title">
   <header class="sg-head">
+    <div class="sg-art" aria-hidden="true"><AsciiLayer variant="contours" strength={0.32} speed={0.5} /></div>
     <div class="sg-intro">
+      <span class="sg-eyebrow">Getting started</span>
       <h2 id="sg-title">Set up your home</h2>
-      <p>Three steps until this page shows your own rooms and devices. {done} of 3 done.</p>
-      <div class="sg-bar" role="progressbar" aria-label="Setup progress" aria-valuemin={0} aria-valuemax={3} aria-valuenow={done}>
-        <span style:width="{(done / 3) * 100}%"></span>
-      </div>
+      <p>
+        {#if current >= 0}Next: <strong>{NEXT[current]}</strong>. Three steps until this page shows your own rooms and devices.{:else}The essentials are done. The power step below is optional.{/if}
+      </p>
+    </div>
+    <div class="sg-count" role="progressbar" aria-label="Setup progress" aria-valuemin={0} aria-valuemax={3} aria-valuenow={done}>
+      <span class="sg-count-n">{done}<small>/3</small></span>
+      <span class="sg-pips">{#each [0, 1, 2] as i (i)}<i class:is-on={i < done}></i>{/each}</span>
     </div>
     <button type="button" class="sg-close" onclick={onhide}>Hide guide</button>
   </header>
 
   <ol class="sg-steps">
-    <li class:is-done={connected}>
+    <li class:is-done={connected} class:is-current={current === 0}>
       <span class="sg-num">{#if connected}<Icon name="check" size={14} />{:else}1{/if}</span>
       <div class="sg-body">
         <h3>Connect your devices</h3>
@@ -97,7 +105,7 @@
       </div>
     </li>
 
-    <li class:is-done={hasRooms}>
+    <li class:is-done={hasRooms} class:is-current={current === 1}>
       <span class="sg-num">{#if hasRooms}<Icon name="check" size={14} />{:else}2{/if}</span>
       <div class="sg-body">
         <h3>Add your rooms</h3>
@@ -117,7 +125,7 @@
       </div>
     </li>
 
-    <li class:is-done={placed}>
+    <li class:is-done={placed} class:is-current={current === 2}>
       <span class="sg-num">{#if placed}<Icon name="check" size={14} />{:else}3{/if}</span>
       <div class="sg-body">
         <h3>Put each device in its room</h3>
@@ -145,19 +153,31 @@
 </section>
 
 <style>
-  .sg { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-6); border-radius: var(--radius-lg); background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line); }
-  .sg-head { display: flex; align-items: flex-start; gap: var(--space-6); }
+  .sg { display: flex; flex-direction: column; border-radius: var(--radius-lg); background: var(--bg-100); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 38%, var(--line-strong)), 0 0 0 4px color-mix(in srgb, var(--accent) 7%, transparent); overflow: hidden; }
+  .sg-head { position: relative; isolation: isolate; display: flex; align-items: center; gap: var(--space-6); padding: 26px var(--space-6) 24px; border-bottom: 1px solid var(--line); background: linear-gradient(100deg, var(--bg-100) 35%, color-mix(in srgb, var(--accent) 10%, var(--bg-100))); }
+  .sg-art { position: absolute; inset: 0; z-index: -1; --ascii-ink: var(--accent); -webkit-mask-image: linear-gradient(90deg, transparent 30%, black 85%); mask-image: linear-gradient(90deg, transparent 30%, black 85%); }
   .sg-intro { flex: 1; min-width: 0; }
-  .sg-intro h2 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; letter-spacing: -0.01em; }
-  .sg-intro p { margin: 4px 0 10px; color: var(--ink-muted); font-size: 14px; }
-  .sg-bar { max-width: 320px; height: 6px; border-radius: 3px; background: var(--bg-300); overflow: hidden; }
-  .sg-bar span { display: block; height: 100%; border-radius: inherit; background: var(--ink); transition: width 300ms ease; }
-  .sg-close { align-self: flex-start; padding: 6px 10px; border: 0; border-radius: var(--radius-md); background: none; color: var(--ink-muted); font: inherit; font-size: 13px; cursor: pointer; }
+  .sg-eyebrow { display: block; margin-bottom: 4px; font-size: 13px; font-weight: 600; color: var(--accent); }
+  .sg-intro h2 { margin: 0; font-size: 24px; line-height: 30px; font-weight: 600; letter-spacing: -0.02em; }
+  .sg-intro p { margin: 6px 0 0; color: var(--ink-muted); font-size: 14px; }
+  .sg-intro p strong { color: var(--ink); font-weight: 600; }
+  .sg-count { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+  .sg-count-n { font-size: 34px; line-height: 1; font-weight: 600; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+  .sg-count-n small { font-size: 16px; font-weight: 500; color: var(--ink-muted); }
+  .sg-pips { display: flex; gap: 4px; }
+  .sg-pips i { width: 22px; height: 4px; border-radius: 2px; background: var(--bg-300); transition: background-color 300ms ease; }
+  .sg-pips i.is-on { background: var(--accent); }
+  .sg-close { align-self: flex-start; margin: -6px -10px 0 0; padding: 6px 10px; border: 0; border-radius: var(--radius-md); background: none; color: var(--ink-muted); font: inherit; font-size: 13px; cursor: pointer; }
   .sg-close:hover { background: var(--bg-200); color: var(--ink); }
   .sg-close:focus-visible, .sg-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
-  .sg-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+  .sg-steps { list-style: none; margin: 0; padding: 6px var(--space-6) 10px; display: flex; flex-direction: column; }
   .sg-steps > li { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: var(--space-4); padding: var(--space-4) 0; border-top: 1px solid var(--line); }
+  .sg-steps > li:first-child { border-top: 0; }
+  .sg-steps > li.is-current .sg-num { background: var(--accent); color: var(--bg-000); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 20%, transparent); }
+  /* A finished step shrinks to its title; its details stay one click away in the app. */
+  .sg-steps > li.is-done:not(.is-optional) .sg-body > :not(h3) { display: none; }
+  .sg-steps > li.is-done .sg-body h3 { margin-bottom: 0; }
   .sg-num { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--bg-000); box-shadow: inset 0 0 0 1px var(--line-strong); font-size: 13px; font-weight: 600; color: var(--ink); }
   .is-done .sg-num { background: var(--ink); color: var(--bg-000); box-shadow: none; }
   .is-optional .sg-num { color: var(--ink-muted); }

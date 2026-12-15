@@ -3,7 +3,7 @@
    * How the home is wired, as a tree that fits the page: Homemanager on the left, its bridges
    * (Zigbee, Matter, ESPHome …) in the middle, every device of a bridge beside it. Lines join
    * what talks to what; a device's line fades with weak signal and turns dashed red when it is
-   * gone. Click anything for its details in a small card; Escape closes it. No canvas to pan.
+   * gone. Click anything for its details in a card docked beside the map (it never covers a box); Escape closes it. No canvas to pan.
    */
   import { AsciiLayer, Icon, PageHeader, Status, type Tone } from '@aelytud/kronos-ui';
   import { fly, fade } from 'svelte/transition';
@@ -110,6 +110,7 @@
     {bridges.length} bridges · {devices.length} devices{#if bad} · <span class="is-bad">{bad} need a look</span>{/if}
   </p>
 
+  <div class="tp-layout" class:has-card={!!sel}>
   <div class="tp-stage" bind:this={stage}>
     <div class="tp-bg" aria-hidden="true"><AsciiLayer variant="sonar" strength={0.12} speed={0.7} /></div>
     <svg class="tp-lines" width={size.w} height={size.h} aria-hidden="true">
@@ -147,8 +148,10 @@
       {/each}
     </div>
 
+  </div>
+
     {#if sel}
-      <aside class="tp-card" aria-label="Details" in:fly={{ y: 8, duration: 180, easing: cubicOut }} out:fade={{ duration: 100 }}>
+      <aside class="tp-card" aria-label="Details" in:fly={{ x: 12, duration: 180, easing: cubicOut }} out:fade={{ duration: 100 }}>
         <button type="button" class="tp-x" aria-label="Close details" onclick={() => (sel = null)}><Icon name="x" size={14} /></button>
         {#if sel.kind === 'hub'}
           <h2>Homemanager</h2>
@@ -195,7 +198,9 @@
   .tp-sum { margin: 0 0 32px; font-size: 14px; color: var(--ink-muted); text-align: center; }
   .tp-sum .is-bad { color: var(--warning); }
 
-  .tp-stage { position: relative; isolation: isolate; display: flex; flex-direction: column; align-items: stretch; padding-bottom: 32px; }
+  /* Map and details side by side: the card takes its own column, the map narrows to make room. */
+  .tp-layout { display: flex; align-items: flex-start; gap: 24px; }
+  .tp-stage { flex: 1; min-width: 0; position: relative; isolation: isolate; display: flex; flex-direction: column; align-items: stretch; padding-bottom: 32px; }
   /* Discovery: now and then a faint ping crosses the map. */
   .tp-bg { position: absolute; inset: -24px -48px; z-index: -1; mask-image: radial-gradient(ellipse 70% 70% at 50% 45%, black 40%, transparent 100%); }
   .tp-lines { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
@@ -209,7 +214,7 @@
   /* Hub on top, one column per bridge under it, devices hanging below each bridge. */
   .tp-hubrow { display: flex; justify-content: center; }
   .tp-hubrow .tp-hub { width: 260px; }
-  .tp-cols { display: grid; grid-template-columns: repeat(var(--n), minmax(180px, 240px)); justify-content: center; gap: 24px; margin-top: 56px; }
+  .tp-cols { display: grid; grid-template-columns: repeat(var(--n), minmax(150px, 240px)); justify-content: center; gap: 24px; margin-top: 56px; }
   .tp-col { display: flex; flex-direction: column; min-width: 0; animation: tp-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both; animation-delay: calc(var(--i) * 50ms); }
   .tp-devs { list-style: none; margin: 16px 0 0; padding: 0 0 0 32px; display: flex; flex-direction: column; gap: 8px; }
   .tp-devs li { animation: tp-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both; animation-delay: calc(var(--i) * 50ms + min(var(--j), 12) * 18ms); }
@@ -233,7 +238,7 @@
   .tp-flag.is-offline { color: var(--danger); }
   .tp-flag.is-pairing { color: var(--info); }
 
-  .tp-card { position: absolute; top: 0; right: 0; z-index: 5; width: 300px; padding: 16px; border-radius: 12px; background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line-strong), 0 12px 32px rgb(0 0 0 / 0.35); }
+  .tp-card { position: sticky; top: 16px; z-index: 5; flex: none; width: 280px; padding: 16px; border-radius: 12px; background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line-strong), 0 12px 32px rgb(0 0 0 / 0.35); }
   .tp-card h2 { margin: 0 28px 2px 0; font-size: 16px; font-weight: 600; }
   .tp-sub { margin: 0 0 12px; font-size: 13px; color: var(--ink-muted); }
   .tp-card dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin: 0 0 12px; font-size: 13px; }
@@ -246,6 +251,10 @@
   .tp-link:hover :global(svg) { translate: 2px 0; }
   .tp-link :global(svg) { transition: translate 140ms ease; }
 
+  @media (max-width: 1100px) {
+    .tp-layout { flex-direction: column; align-items: stretch; }
+    .tp-card { order: -1; position: relative; top: 0; width: auto; }
+  }
   @media (max-width: 900px) {
     .tp-cols { grid-template-columns: 1fr; }
     .tp-lines { display: none; }
