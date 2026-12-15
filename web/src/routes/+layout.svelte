@@ -286,6 +286,11 @@
     {commandGroups}
     principal={session.shellPrincipal}
     settingsHref="/settings"
+    brandLinks={[
+      { label: 'Wall display', icon: 'monitor', href: '/display' },
+      { label: 'Bridges', icon: 'router', href: '/bridges' },
+      { label: 'Integrations', icon: 'plug', href: '/settings?tab=integrations' }
+    ]}
     accessHref={session.canViewAccess ? '/settings?tab=access' : undefined}
     onSignOut={() => {
       disconnectWs();
