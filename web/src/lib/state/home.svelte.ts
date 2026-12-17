@@ -25,8 +25,22 @@ let automations = $state<AutomationItem[]>([]);
 let runs = $state<AutomationRunItem[]>([]);
 let scenes = $state<SceneItem[]>([]);
 let logs = $state<LogLineItem[]>([]);
-let overview = $state<OverviewResponse | null>(null);
-let energy = $state<EnergyDashboard | null>(null);
+type EnergyRange = EnergyDashboard['range'];
+const historyRange = { day: '24h', week: '7d', month: '30d' } as const;
+const overviews = $state<Partial<Record<EnergyRange, OverviewResponse>>>({});
+const energy = $state<Partial<Record<EnergyRange, EnergyDashboard>>>({});
+
+// The initial load, live updates and the time picker can request the same range at once.
+function perRange<T>(fetch: (range: EnergyRange) => Promise<T>) {
+  const pending = new Map<EnergyRange, Promise<T>>();
+  return (range: EnergyRange) => {
+    const current = pending.get(range);
+    if (current) return current;
+    const request = fetch(range).finally(() => pending.delete(range));
+    pending.set(range, request);
+    return request;
+  };
+}
 let dashboards = $state<DashboardLayoutResponse[] | null>(null);
 let wsConnected = $state(false);
 let socket: WebSocket | null = null;
@@ -37,7 +51,7 @@ let wsRetries = 0;
 let lastEnergyRefreshAt = 0;
 let energyRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 
-export async function refreshAll(range = '24h'): Promise<void> {
+export async function refreshAll(): Promise<void> {
   const canHome = session.can('home.read');
   const canEnergy = session.can('energy.read');
   const canDevices = session.can('devices.read');
@@ -48,12 +62,12 @@ export async function refreshAll(range = '24h'): Promise<void> {
   const tasks: Promise<unknown>[] = [];
   if (canHome) {
     tasks.push(
-      api.get<OverviewResponse>(`/api/v1/overview?range=${range}`).then((r) => (overview = r)),
+      refreshOverview(),
       homeApi.listDashboards().then((r) => (dashboards = r))
     );
   }
   if (canEnergy) {
-    tasks.push(homeApi.getEnergy('day').then((r) => (energy = r)));
+    tasks.push(refreshEnergy());
   }
   if (canDevices) {
     tasks.push(
@@ -84,15 +98,22 @@ export async function refreshAll(range = '24h'): Promise<void> {
   await Promise.allSettled(tasks);
 }
 
-export async function refreshOverview(range = '24h'): Promise<void> {
-  if (!session.can('home.read')) return;
-  overview = await api.get<OverviewResponse>(`/api/v1/overview?range=${range}`);
+const loadOverview = perRange(async (range) => {
+  overviews[range] = await api.get<OverviewResponse>(`/api/v1/overview?range=${historyRange[range]}`);
+});
+
+export async function refreshOverview(range: EnergyRange = 'day'): Promise<void> {
+  if (session.can('home.read')) await loadOverview(range);
 }
 
-export async function refreshEnergy(range: 'day' | 'week' | 'month' = 'day'): Promise<EnergyDashboard | null> {
-  if (!session.can('energy.read')) return null;
-  energy = await homeApi.getEnergy(range);
-  return energy;
+const loadEnergy = perRange(async (range) => {
+  const result = await homeApi.getEnergy(range);
+  energy[range] = result;
+  return result;
+});
+
+export async function refreshEnergy(range: EnergyRange = 'day'): Promise<EnergyDashboard | null> {
+  return session.can('energy.read') ? loadEnergy(range) : null;
 }
 
 function putDashboard(next: DashboardLayoutResponse): DashboardLayoutResponse {
@@ -257,7 +278,7 @@ export async function updateEntity(
   const res = await homeApi.updateEntity(id, body);
   entities = entities.map((e) => (e.id === res.entity.id ? res.entity : e));
   if (body.energyRole !== undefined && session.can('energy.read')) {
-    void refreshEnergy();
+    void refreshEnergy().catch(() => null);
   }
   return res.entity;
 }
@@ -312,14 +333,14 @@ function scheduleEnergyRefresh(): void {
   const now = Date.now();
   if (now - lastEnergyRefreshAt >= 10_000) {
     lastEnergyRefreshAt = now;
-    void refreshEnergy();
+    void refreshEnergy().catch(() => null);
     return;
   }
   if (energyRefreshTimer) return;
   energyRefreshTimer = setTimeout(() => {
     energyRefreshTimer = null;
     lastEnergyRefreshAt = Date.now();
-    void refreshEnergy();
+    void refreshEnergy().catch(() => null);
   }, 10_000 - (now - lastEnergyRefreshAt));
 }
 
@@ -471,11 +492,11 @@ export function getScenes(): SceneItem[] {
 export function getLogs(): LogLineItem[] {
   return logs;
 }
-export function getOverview(): OverviewResponse | null {
-  return overview;
+export function getOverview(range: EnergyRange = 'day'): OverviewResponse | null {
+  return overviews[range] ?? null;
 }
-export function getEnergy(): EnergyDashboard | null {
-  return energy;
+export function getEnergy(range: EnergyRange = 'day'): EnergyDashboard | null {
+  return energy[range] ?? null;
 }
 export function getDashboards(): DashboardLayoutResponse[] | null {
   return dashboards;

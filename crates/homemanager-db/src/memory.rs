@@ -90,45 +90,28 @@ impl StateStore for MemoryStore {
                 .map_or_else(|| "sensor.home_power".to_string(), |e| e.id.clone())
         };
 
-        let hist = self.history.read().await;
-        let mut series_pts: Vec<(DateTime<Utc>, f64)> = hist
-            .iter()
-            .filter(|p| p.entity_id == home_entity_id && p.recorded_at >= cutoff)
-            .filter_map(|p| p.numeric_value.map(|v| (p.recorded_at, v)))
-            .collect();
-        series_pts.sort_by_key(|(ts, _)| *ts);
-
-        let mut prev_pts: Vec<(DateTime<Utc>, f64)> = hist
-            .iter()
-            .filter(|p| {
-                p.entity_id == home_entity_id
-                    && p.recorded_at >= prev_cutoff
-                    && p.recorded_at < cutoff
-            })
-            .filter_map(|p| p.numeric_value.map(|v| (p.recorded_at, v)))
-            .collect();
-        prev_pts.sort_by_key(|(ts, _)| *ts);
-        drop(hist);
-
+        let (mut prev_pts, mut series_pts): (Vec<_>, Vec<_>) = {
+            let hist = self.history.read().await;
+            hist.iter()
+                .filter(|p| p.entity_id == home_entity_id && p.recorded_at >= prev_cutoff)
+                .filter_map(|p| p.numeric_value.map(|v| (p.recorded_at, v)))
+                .partition(|(ts, _)| *ts < cutoff)
+        };
         if series_pts.is_empty() {
             let samples = self.energy_samples.read().await;
-            series_pts = samples
+            (prev_pts, series_pts) = samples
                 .iter()
-                .filter(|s| s.recorded_at >= cutoff)
+                .filter(|s| s.recorded_at >= prev_cutoff)
                 .map(|s| (s.recorded_at, s.home_w))
-                .collect();
-            series_pts.sort_by_key(|(ts, _)| *ts);
-            prev_pts = samples
-                .iter()
-                .filter(|s| s.recorded_at >= prev_cutoff && s.recorded_at < cutoff)
-                .map(|s| (s.recorded_at, s.home_w))
-                .collect();
-            prev_pts.sort_by_key(|(ts, _)| *ts);
+                .partition(|(ts, _)| *ts < cutoff);
         }
+        // Sorting and chart preparation need no lock on the live data.
+        series_pts.sort_by_key(|(ts, _)| *ts);
+        prev_pts.sort_by_key(|(ts, _)| *ts);
 
         let mut labels = Vec::with_capacity(series_pts.len());
         let mut current_w = Vec::with_capacity(series_pts.len());
-        let mut yesterday_w = Vec::with_capacity(series_pts.len());
+        let yesterday_w = crate::previous_watts(&series_pts, &prev_pts, lookback);
 
         let fmt = match range {
             HistoryRange::Day7 | HistoryRange::Day30 => "%m-%d %H:%M",
@@ -137,13 +120,6 @@ impl StateStore for MemoryStore {
         for (ts, val) in &series_pts {
             labels.push(ts.format(fmt).to_string());
             current_w.push(val.round());
-            let target_prev = *ts - lookback;
-            let prev = prev_pts
-                .iter()
-                .min_by_key(|(pt, _)| (*pt - target_prev).num_seconds().abs())
-                .filter(|(pt, _)| (*pt - target_prev).num_minutes().abs() <= 30)
-                .map_or(0.0, |(_, w)| w.round());
-            yesterday_w.push(prev);
         }
 
         let today = now.date_naive();

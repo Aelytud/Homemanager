@@ -14,7 +14,7 @@
   } from '@aelytud/kronos-ui';
   import { env as publicEnv } from '$env/dynamic/public';
   import '../app.css';
-  import type { Snippet } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import { page } from '$app/state';
   import { goto, onNavigate } from '$app/navigation';
   import { api } from '$lib/api/client.js';
@@ -162,7 +162,10 @@
   });
 
   $effect(() => {
-    void session.load().then((p) => {
+    if (isLogin) return;
+    // +layout.ts normally resolves the session before this component mounts.
+    const user = untrack(() => session.user);
+    void (user ? Promise.resolve(user) : session.load()).then((p) => {
       if (!p && !isLogin) {
         void goto(`/login?return_to=${encodeURIComponent(page.url.pathname + page.url.search)}`);
         return;

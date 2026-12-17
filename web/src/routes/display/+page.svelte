@@ -34,13 +34,12 @@
   let lastTouch = Date.now();
 
   $effect(() => {
-    void refreshEnergy('day');
     const t = setInterval(() => {
       now = new Date();
       if (Date.now() - lastTouch > IDLE_MS && !document.querySelector('[role="dialog"]')) idle = true;
     }, 5_000);
     const eTimer = setInterval(() => {
-      void refreshEnergy('day');
+      if (!document.hidden) void refreshEnergy().catch(() => null);
     }, 30_000);
     const onFs = () => (full = Boolean(document.fullscreenElement));
     document.addEventListener('fullscreenchange', onFs);

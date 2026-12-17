@@ -21,6 +21,41 @@ use homemanager_core::model::{
 pub const ENERGY_MAX_GAP_SECS: f64 = 900.0;
 pub const ENERGY_TRAILING_SAMPLE_SECS: f64 = 60.0;
 
+/// Align time-ordered series without scanning every prior reading for each point. Keep the earliest sample on
+/// whole-second ties, including duplicate readings from the same sensor.
+fn previous_watts(
+    current: &[(DateTime<Utc>, f64)],
+    previous: &[(DateTime<Utc>, f64)],
+    lookback: Duration,
+) -> Vec<f64> {
+    let mut split = 0;
+    let mut values = Vec::with_capacity(current.len());
+    for &(timestamp, _) in current {
+        let target = timestamp - lookback;
+        while split < previous.len() && previous[split].0 < target {
+            split += 1;
+        }
+        // The closest timestamp is immediately before or after the split.
+        let distance = |i: usize| (previous[i].0 - target).num_seconds().abs();
+        let Some(best) = (split.saturating_sub(1)..previous.len().min(split + 1))
+            .map(distance)
+            .min()
+        else {
+            values.push(0.0);
+            continue;
+        };
+        values.push(if best / 60 <= 30 {
+            // Subsecond samples can tie again as the target moves forward.
+            let first =
+                previous[..split].partition_point(|(ts, _)| (target - *ts).num_seconds() > best);
+            previous[first].1.round()
+        } else {
+            0.0
+        });
+    }
+    values
+}
+
 /// Trapezoidal time-weighted energy integration in kWh, bounding gaps between readings to
 /// `max_gap_secs` so sparse telemetry never inflates into full-day averages.
 pub fn integrate_power_kwh(
@@ -138,6 +173,34 @@ mod tests {
 
     use crate::StateStore;
     use crate::memory::MemoryStore;
+
+    #[test]
+    fn previous_power_matches_reference_for_gaps_and_ties() {
+        use chrono::Duration;
+        let base = Utc::now();
+        let period = Duration::days(30);
+        let previous = [0, 0, 120, 990, 60_000, 120_000, 9_000_000]
+            .into_iter()
+            .enumerate()
+            .map(|(i, ms)| (base + Duration::milliseconds(ms), i as f64 + 1.7))
+            .collect::<Vec<_>>();
+        let current = [
+            -2_000_000, -1_859_000, -1, 0, 1000, 1999, 30_000, 60_000, 90_000, 120_000, 1_980_000,
+            9_001_000, 12_000_000,
+        ]
+        .map(|ms| (base + period + Duration::milliseconds(ms), 0.0));
+        for samples in [&previous[..], &previous[..0], &previous[..1]] {
+            let expected = current.map(|(ts, _)| {
+                let target = ts - period;
+                samples
+                    .iter()
+                    .min_by_key(|(pt, _)| (*pt - target).num_seconds().abs())
+                    .filter(|(pt, _)| (*pt - target).num_minutes().abs() <= 30)
+                    .map_or(0.0, |(_, w)| w.round())
+            });
+            assert_eq!(super::previous_watts(&current, samples, period), expected);
+        }
+    }
 
     #[tokio::test]
     async fn memory_store_queries_power_and_tokens() {

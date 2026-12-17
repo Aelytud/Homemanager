@@ -317,7 +317,7 @@
   $effect(() => {
     if (!session.can('energy.read')) return;
     const t = setInterval(() => {
-      void refreshEnergy('day');
+      if (!document.hidden) void refreshEnergy().catch(() => null);
     }, 30_000);
     return () => clearInterval(t);
   });

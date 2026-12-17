@@ -235,7 +235,7 @@ impl StateStore for PostgresStore {
 
         let mut labels = Vec::with_capacity(cur_pts.len());
         let mut current_w = Vec::with_capacity(cur_pts.len());
-        let mut yesterday_w = Vec::with_capacity(cur_pts.len());
+        let yesterday_w = crate::previous_watts(&cur_pts, &prev_pts, lookback);
         let fmt = match range {
             HistoryRange::Day7 | HistoryRange::Day30 => "%m-%d %H:%M",
             HistoryRange::Hour1 | HistoryRange::Hour24 => "%H:%M",
@@ -243,13 +243,6 @@ impl StateStore for PostgresStore {
         for &(ts, val) in &cur_pts {
             labels.push(ts.format(fmt).to_string());
             current_w.push(val.round());
-            let target_prev = ts - lookback;
-            let prev = prev_pts
-                .iter()
-                .min_by_key(|(pt, _)| (*pt - target_prev).num_seconds().abs())
-                .filter(|(pt, _)| (*pt - target_prev).num_minutes().abs() <= 30)
-                .map_or(0.0, |(_, w)| w.round());
-            yesterday_w.push(prev);
         }
 
         let today = now.date_naive();

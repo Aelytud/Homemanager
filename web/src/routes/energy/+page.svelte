@@ -3,6 +3,8 @@
     AreaChart,
     BarChart,
     Button,
+    Callout,
+    errorMessage,
     ChartPanel,
     PageHeader,
     TimeRangePicker,
@@ -12,6 +14,8 @@
     type RangeOption
   } from '@aelytud/kronos-ui';
   import { getEnergy, getEntities, getOverview, refreshEnergy, refreshOverview } from '$lib/state/home.svelte.js';
+  import { untrack } from 'svelte';
+  import { session } from '$lib/state/session.svelte.js';
   import EnergyFlow from '$lib/components/EnergyFlow.svelte';
   import { hasPowerMeter } from '$lib/entity.js';
 
@@ -25,34 +29,38 @@
     { value: 'month', label: 'Last 30 days', short: '30 d', shortcut: '3' }
   ];
 
-  const energy = $derived(getEnergy());
-  const overview = $derived(getOverview());
+  const energy = $derived(getEnergy(range));
+  const overview = $derived(getOverview(range));
   /** Something measures power: a meter, a plug, an inverter. Without one there is nothing "live". */
   const metered = $derived(hasPowerMeter(getEntities()));
   const live = $derived(metered && refreshSec > 0);
 
+  let failure = $state<string | null>(null);
+  let generation = 0;
+
   async function selectRange(next: string): Promise<void> {
-    const valid = next === 'week' || next === 'month' ? next : 'day';
-    const ovRange = valid === 'week' ? '7d' : valid === 'month' ? '30d' : '24h';
-    range = valid;
+    const current = ++generation;
+    range = next === 'week' || next === 'month' ? next : 'day';
     loading = true;
+    failure = null;
     try {
-      await Promise.all([refreshEnergy(valid), refreshOverview(ovRange)]);
+      await Promise.all([refreshEnergy(range), refreshOverview(range)]);
+    } catch (err) {
+      if (current === generation) failure = errorMessage(err);
     } finally {
-      loading = false;
+      if (current === generation) loading = false;
     }
   }
 
+  // The layout and the page share the initial request via the per-range cache.
   $effect(() => {
-    if (!energy) {
-      void selectRange(range);
-    }
+    if (session.can('energy.read')) void untrack(() => selectRange(range));
   });
 
   $effect(() => {
-    if (refreshSec <= 0) return;
+    if (!live) return;
     const timer = setInterval(() => {
-      void selectRange(range);
+      if (!loading && !document.hidden) void selectRange(range);
     }, refreshSec * 1000);
     return () => clearInterval(timer);
   });
@@ -82,9 +90,10 @@
     })
   );
 
+  const period = $derived(range === 'day' ? '24 hours' : range === 'week' ? '7 days' : '30 days');
   const powerSeries = $derived<AreaSeries[]>([
-    { name: 'Today', color: 'amber', data: overview?.telemetry.currentW ?? [] },
-    { name: 'Yesterday', color: 'sky', data: overview?.telemetry.yesterdayW ?? [], muted: true }
+    { name: `Last ${period}`, color: 'amber', data: overview?.telemetry.currentW ?? [] },
+    { name: `Previous ${period}`, color: 'sky', data: overview?.telemetry.yesterdayW ?? [], muted: true }
   ]);
 
   const devicesByPower = $derived((energy?.byDevice ?? []).slice().sort((a, b) => b.powerW - a.powerW));
@@ -120,6 +129,7 @@
   </PageHeader>
 
   <div class="u-main-body en">
+    {#if failure}<Callout tone="danger" word="Refresh failed">{failure}</Callout>{/if}
     {#if !metered}
       <section class="en-none">
         <div>
@@ -170,7 +180,7 @@
     </ChartPanel>
 
     <div class="en-split">
-      <ChartPanel title="Use today and yesterday" {live} {loading}>
+      <ChartPanel title="Power use by period" {live} {loading}>
         <AreaChart label="Load" unit="W" series={powerSeries} labels={overview?.telemetry.labels ?? []} height={220} fill legend="list" syncGroup="homemanager-energy" />
       </ChartPanel>
 
