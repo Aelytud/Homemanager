@@ -116,7 +116,7 @@
       }
     }
     for (const e of getEntities()) {
-      const cls = String(e.attributes.device_class ?? '');
+      const cls = String(e.attributes?.device_class ?? '');
       if (e.domain === 'lock' && e.state !== 'locked') {
         items.push({
           id: `entity:${e.id}`,
@@ -202,7 +202,7 @@
         label: 'Devices',
         href: '/devices',
         icon: 'lightbulb' as const,
-        count: overview?.summary.devices,
+        count: overview?.summary?.devices,
         active: p.startsWith('/devices')
       });
     }
@@ -211,7 +211,7 @@
         label: 'Automations',
         href: '/automations',
         icon: 'zap' as const,
-        count: overview?.summary.automations,
+        count: overview?.summary?.automations,
         active: p.startsWith('/automations')
       });
     }

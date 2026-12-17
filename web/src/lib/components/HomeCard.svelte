@@ -106,7 +106,7 @@
       .filter(
         (e) =>
           (e.domain === 'lock' && e.state !== 'locked') ||
-          (e.domain === 'binary_sensor' && String(e.attributes.device_class ?? '').includes('door') && e.state === 'on') ||
+          (e.domain === 'binary_sensor' && String(e.attributes?.device_class ?? '').includes('door') && e.state === 'on') ||
           (e.unit === 'ppm' && (e.numericValue ?? 0) >= 1000) ||
           (e.unit === '%' && /battery/i.test(e.name) && (e.numericValue ?? 100) < 15)
       )
@@ -222,7 +222,7 @@
 {:else if kind === 'climate'}
   <section class="hc">
     {#if target}
-      {@render head(card.title || target.name, String(target.attributes.action ?? target.state))}
+      {@render head(card.title || target.name, String(target.attributes?.action ?? target.state))}
       <div class="hc-climate">
         <TempStepper entity={target} size={Math.max(48, Math.min(72, h * 11))} />
       </div>

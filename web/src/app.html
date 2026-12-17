@@ -13,9 +13,13 @@
     <script src="%sveltekit.assets%/theme-init.js"></script>
     <!-- Background before the stylesheet arrives: no white flash on first paint. -->
     <style>html{background:#030303;color-scheme:dark}html[data-theme="dark"]{background:#131416}html[data-theme="light"]{background:#fbfbfb;color-scheme:light}</style>
+    <script src="%sveltekit.assets%/startup.js" defer></script>
     %sveltekit.head%
   </head>
   <body>
-    <div style="display: contents">%sveltekit.body%</div>
+    <div id="startup-error" hidden role="alert" style="padding: 2rem; font: 16px system-ui; color: CanvasText; background: Canvas">
+      Homemanager could not load. <button type="button">Reload</button>
+    </div>
+    <div id="app-root" style="display: contents">%sveltekit.body%</div>
   </body>
 </html>

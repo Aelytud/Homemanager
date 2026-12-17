@@ -307,7 +307,7 @@
     pushToast({ title: 'Guide hidden', description: 'Settings → Rooms and Integrations hold the same steps.' });
   }
   const lightsOn = $derived(entities.filter((e) => e.domain === 'light' && e.state === 'on'));
-  const openings = $derived(entities.filter((e) => e.domain === 'binary_sensor' && String(e.attributes.device_class ?? '').includes('door') && e.state === 'on'));
+  const openings = $derived(entities.filter((e) => e.domain === 'binary_sensor' && String(e.attributes?.device_class ?? '').includes('door') && e.state === 'on'));
   const unlocked = $derived(entities.filter((e) => e.domain === 'lock' && e.state !== 'locked'));
   const insideTemp = $derived(
     entities.find((e) => e.unit === '°C' && e.domain === 'sensor' && !e.id.includes('outside')) ??
