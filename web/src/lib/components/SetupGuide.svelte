@@ -154,24 +154,24 @@
 
 <style>
   .sg { display: flex; flex-direction: column; border-radius: var(--radius-lg); background: var(--bg-100); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 38%, var(--line-strong)), 0 0 0 4px color-mix(in srgb, var(--accent) 7%, transparent); overflow: hidden; }
-  .sg-head { position: relative; isolation: isolate; display: flex; align-items: center; gap: var(--space-6); padding: 26px var(--space-6) 24px; border-bottom: 1px solid var(--line); background: linear-gradient(100deg, var(--bg-100) 35%, color-mix(in srgb, var(--accent) 10%, var(--bg-100))); }
+  .sg-head { position: relative; isolation: isolate; display: flex; align-items: center; gap: var(--space-6); padding: var(--space-6) var(--space-6) var(--space-6); border-bottom: 1px solid var(--line); background: linear-gradient(100deg, var(--bg-100) 35%, color-mix(in srgb, var(--accent) 10%, var(--bg-100))); }
   .sg-art { position: absolute; inset: 0; z-index: -1; --ascii-ink: var(--accent); -webkit-mask-image: linear-gradient(90deg, transparent 30%, black 85%); mask-image: linear-gradient(90deg, transparent 30%, black 85%); }
   .sg-intro { flex: 1; min-width: 0; }
-  .sg-eyebrow { display: block; margin-bottom: 4px; font-size: 13px; font-weight: 600; color: var(--accent); }
+  .sg-eyebrow { display: block; margin-bottom: var(--space-1); font-size: 13px; font-weight: 600; color: var(--accent); }
   .sg-intro h2 { margin: 0; font-size: 24px; line-height: 30px; font-weight: 600; letter-spacing: -0.02em; }
-  .sg-intro p { margin: 6px 0 0; color: var(--ink-muted); font-size: 14px; }
+  .sg-intro p { margin: var(--space-2) 0 0; color: var(--ink-muted); font-size: 14px; }
   .sg-intro p strong { color: var(--ink); font-weight: 600; }
-  .sg-count { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+  .sg-count { display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-2); }
   .sg-count-n { font-size: 34px; line-height: 1; font-weight: 600; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
   .sg-count-n small { font-size: 16px; font-weight: 500; color: var(--ink-muted); }
-  .sg-pips { display: flex; gap: 4px; }
+  .sg-pips { display: flex; gap: var(--space-1); }
   .sg-pips i { width: 22px; height: 4px; border-radius: 2px; background: var(--bg-300); transition: background-color 300ms ease; }
   .sg-pips i.is-on { background: var(--accent); }
-  .sg-close { align-self: flex-start; margin: -6px -10px 0 0; padding: 6px 10px; border: 0; border-radius: var(--radius-md); background: none; color: var(--ink-muted); font: inherit; font-size: 13px; cursor: pointer; }
+  .sg-close { align-self: flex-start; margin: calc(-1 * var(--space-2)) calc(-1 * var(--space-3)) 0 0; padding: var(--space-2) var(--space-3); border: 0; border-radius: var(--radius-md); background: none; color: var(--ink-muted); font: inherit; font-size: 13px; cursor: pointer; }
   .sg-close:hover { background: var(--bg-200); color: var(--ink); }
   .sg-close:focus-visible, .sg-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
-  .sg-steps { list-style: none; margin: 0; padding: 6px var(--space-6) 10px; display: flex; flex-direction: column; }
+  .sg-steps { list-style: none; margin: 0; padding: var(--space-2) var(--space-6) var(--space-3); display: flex; flex-direction: column; }
   .sg-steps > li { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: var(--space-4); padding: var(--space-4) 0; border-top: 1px solid var(--line); }
   .sg-steps > li:first-child { border-top: 0; }
   .sg-steps > li.is-current .sg-num { background: var(--accent); color: var(--bg-000); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 20%, transparent); }
@@ -181,20 +181,20 @@
   .sg-num { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--bg-000); box-shadow: inset 0 0 0 1px var(--line-strong); font-size: 13px; font-weight: 600; color: var(--ink); }
   .is-done .sg-num { background: var(--ink); color: var(--bg-000); box-shadow: none; }
   .is-optional .sg-num { color: var(--ink-muted); }
-  .sg-body h3 { margin: 3px 0 4px; font-size: 15px; line-height: 22px; font-weight: 600; }
+  .sg-body h3 { margin: var(--space-1) 0 var(--space-1); font-size: 15px; line-height: 22px; font-weight: 600; }
   .is-done .sg-body h3 { color: var(--ink-muted); }
   .sg-body > p { margin: 0 0 var(--space-3); max-width: 70ch; font-size: 14px; line-height: 21px; color: var(--ink-muted); }
   .sg-note { font-size: 13px !important; }
 
   .sg-ways { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--space-2); }
-  .sg-ways li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: 12px 14px; border-radius: var(--radius-md); background: var(--bg-000); box-shadow: inset 0 0 0 1px var(--line); }
+  .sg-ways li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-radius: var(--radius-md); background: var(--bg-000); box-shadow: inset 0 0 0 1px var(--line); }
   .sg-ways div { display: flex; flex-direction: column; min-width: 0; font-size: 13px; line-height: 19px; color: var(--ink-muted); }
   .sg-ways strong { font-size: 14px; font-weight: 600; color: var(--ink); }
   .sg-ways em { font-style: normal; font-size: 12px; color: var(--warning); }
   .sg-ways em.is-ok { color: var(--success); }
 
-  .sg-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-  .sg-chip { display: inline-flex; align-items: center; gap: 4px; height: 32px; padding: 0 10px; border: 0; border-radius: var(--radius-md); background: var(--bg-000); box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--ink); font: inherit; font-size: 13px; text-decoration: none; cursor: pointer; }
+  .sg-chips { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .sg-chip { display: inline-flex; align-items: center; gap: var(--space-1); height: 32px; padding: 0 var(--space-3); border: 0; border-radius: var(--radius-md); background: var(--bg-000); box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--ink); font: inherit; font-size: 13px; text-decoration: none; cursor: pointer; }
   .sg-chip:hover:not(:disabled) { background: var(--bg-200); }
   .sg-chip:disabled { opacity: 0.5; cursor: default; }
   .sg-chip.is-link { box-shadow: none; color: var(--ink-muted); }

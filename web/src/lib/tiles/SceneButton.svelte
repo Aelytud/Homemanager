@@ -83,7 +83,7 @@
 </button>
 
 <style>
-  .sb { position: relative; isolation: isolate; overflow: hidden; display: flex; align-items: center; gap: 12px; width: 100%; height: 100%; min-height: 0; padding: 12px 14px; border: 0; border-radius: var(--tile-radius, 20px); background: var(--tile-bg, var(--bg-100)); color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1), background-color 260ms ease; }
+  .sb { position: relative; isolation: isolate; overflow: hidden; display: flex; align-items: center; gap: var(--space-3); width: 100%; height: 100%; min-height: 0; padding: var(--space-3) var(--space-4); border: 0; border-radius: var(--tile-radius, 20px); background: var(--tile-bg, var(--bg-100)); color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1), background-color 260ms ease; }
   .sb:hover:not(:disabled) { background: color-mix(in srgb, var(--ink) 4%, var(--tile-bg, var(--bg-100))); }
   .sb:active:not(:disabled) { transform: scale(0.97); transition-duration: 80ms; }
   .sb:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
@@ -100,7 +100,7 @@
   .sb-text strong { font-size: var(--tile-name, 15px); line-height: 20px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sb-text span { font-size: 13px; line-height: 18px; color: var(--ink-muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-  .sb-ripple { position: absolute; z-index: -1; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 50%; background: var(--accent); opacity: 0.25; pointer-events: none; animation: sb-ripple 600ms ease-out forwards; }
+  .sb-ripple { position: absolute; z-index: -1; width: 16px; height: 16px; margin: calc(-1 * var(--space-2)) 0 0 calc(-1 * var(--space-2)); border-radius: 50%; background: var(--accent); opacity: 0.25; pointer-events: none; animation: sb-ripple 600ms ease-out forwards; }
   @keyframes sb-ripple { to { transform: scale(40); opacity: 0; } }
 
   .sb-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--accent); transform: scaleX(0); transform-origin: left; opacity: 0; }
@@ -110,7 +110,7 @@
 
   /* Narrow tile: icon over the name, no detail line. */
   @container (max-width: 150px) {
-    .sb { flex-direction: column; justify-content: center; gap: 6px; text-align: center; }
+    .sb { flex-direction: column; justify-content: center; gap: var(--space-2); text-align: center; }
     .sb-text { align-items: center; }
     .sb-text span { display: none; }
   }
@@ -122,7 +122,7 @@
   }
   /* Low buttons: one line, smaller icon. */
   @container (max-height: 64px) {
-    .sb { padding: 8px 12px; gap: 10px; }
+    .sb { padding: var(--space-2) var(--space-3); gap: var(--space-3); }
     .sb-ic { width: 32px; height: 32px; }
     .sb-text span { display: none; }
   }

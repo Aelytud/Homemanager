@@ -62,9 +62,9 @@
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: 4px;
+    gap: var(--space-1);
     min-height: 132px;
-    padding: 16px;
+    padding: var(--space-4);
     border: 0;
     border-radius: var(--tile-radius, 20px);
     background: var(--tile-bg, var(--bg-100));
@@ -77,7 +77,7 @@
   button.dt { cursor: pointer; }
   button.dt:active { transform: scale(0.985); }
   .dt:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
-  .dt.is-wide { gap: 14px; justify-content: space-between; }
+  .dt.is-wide { gap: var(--space-4); justify-content: space-between; }
   .dt.is-off-line { opacity: 0.5; }
 
   .dt-ic { display: grid; place-items: center; flex: none; width: 46px; height: 46px; border: 0; border-radius: 50%; background: var(--tile-well, var(--bg-200)); color: var(--ink-muted); cursor: inherit; transition: background-color 200ms ease, color 200ms ease; }
@@ -95,15 +95,15 @@
   .dt-reading { font-size: 22px; font-weight: 300; font-variant-numeric: tabular-nums; }
   .dt.is-warn .dt-reading { color: var(--warning); }
 
-  .dt.is-compact { min-height: 0; padding: 12px; gap: 2px; }
-  .dt.is-compact.is-wide { gap: 10px; }
+  .dt.is-compact { min-height: 0; padding: var(--space-3); gap: 2px; }
+  .dt.is-compact.is-wide { gap: var(--space-3); }
   .dt.is-compact .dt-ic { width: 36px; height: 36px; }
-  .dt.is-compact .dt-name { margin-top: 8px; }
+  .dt.is-compact .dt-name { margin-top: var(--space-2); }
   .dt.is-compact.is-wide .dt-name { margin-top: 0; }
   .dt.is-compact .dt-state, .dt.is-compact .dt-val { font-size: 13px; }
   .dt.is-compact .dt-reading { font-size: 18px; }
   .dt-ctl { display: flex; flex: 1; align-items: center; width: 100%; min-height: 0; }
   .dt.is-fill .dt-ctl { align-items: stretch; }
-  .dt-head { display: flex; align-items: center; gap: 12px; width: 100%; }
+  .dt-head { display: flex; align-items: center; gap: var(--space-3); width: 100%; }
   .dt-val { font-size: 15px; color: var(--ink-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 </style>

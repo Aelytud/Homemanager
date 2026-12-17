@@ -4,10 +4,11 @@
     Button,
     Card,
     ConfirmDialog,
-    Dialog,
+    Drawer,
     EmptyState,
     Input,
     PageHeader,
+    PageLayout,
     Select,
     Tabs,
     Switch,
@@ -56,7 +57,7 @@
   ]);
 
   // Structured automation editor state
-  let autoDialogOpen = $state(false);
+  let autoDrawerOpen = $state(false);
   let autoIsNew = $state(true);
   let draftAuto = $state<AutomationItem>({
     id: '',
@@ -71,7 +72,7 @@
   let deleteAutoTarget = $state<AutomationItem | null>(null);
 
   // Structured scene editor state
-  let sceneDialogOpen = $state(false);
+  let sceneDrawerOpen = $state(false);
   let sceneIsNew = $state(true);
   let draftScene = $state<SceneItem>({
     id: '',
@@ -103,13 +104,13 @@
       conditions: [],
       actions: [{ type: 'log', level: 'info', message: 'Automation executed' }]
     };
-    autoDialogOpen = true;
+    autoDrawerOpen = true;
   }
 
   function openEditAutomation(item: AutomationItem): void {
     autoIsNew = false;
     draftAuto = structuredClone(item);
-    autoDialogOpen = true;
+    autoDrawerOpen = true;
   }
 
   function addTrigger(): void {
@@ -155,12 +156,12 @@
     draftAuto.actions = draftAuto.actions.map((a, i) => (i === index ? next : a));
   }
 
-  async function submitAutomation(e: SubmitEvent): Promise<void> {
-    e.preventDefault();
+  async function submitAutomation(): Promise<void> {
+    if (!draftAuto.name.trim()) return;
     savingAuto = true;
     try {
       await saveAutomation(draftAuto, autoIsNew);
-      autoDialogOpen = false;
+      autoDrawerOpen = false;
       pushToast({
         title: autoIsNew ? 'Automation created' : 'Automation updated',
         tone: 'success'
@@ -186,13 +187,13 @@
         }
       ]
     };
-    sceneDialogOpen = true;
+    sceneDrawerOpen = true;
   }
 
   function openEditScene(item: SceneItem): void {
     sceneIsNew = false;
     draftScene = structuredClone(item);
-    sceneDialogOpen = true;
+    sceneDrawerOpen = true;
   }
 
   function addSceneTarget(): void {
@@ -204,12 +205,12 @@
     draftScene.entities = [...draftScene.entities, next];
   }
 
-  async function submitScene(e: SubmitEvent): Promise<void> {
-    e.preventDefault();
+  async function submitScene(): Promise<void> {
+    if (!draftScene.name.trim()) return;
     savingScene = true;
     try {
       await saveScene(draftScene, sceneIsNew);
-      sceneDialogOpen = false;
+      sceneDrawerOpen = false;
       pushToast({
         title: sceneIsNew ? 'Scene created' : 'Scene updated',
         tone: 'success'
@@ -230,93 +231,93 @@
   ];
 </script>
 
-<div class="u-main-col">
-  <PageHeader
-    breadcrumbs={[{ label: 'Home & Control' }]}
-    title="Automations & scenes"
-    description="Create event-driven automations and multi-device scenes with visual rules."
-  >
-    {#snippet actions()}
-      {#if canWrite && tab === 'automations'}
-        <Button size="sm" variant="primary" icon="plus" onclick={openNewAutomation}>New automation</Button>
-      {:else if canWrite && tab === 'scenes'}
-        <Button size="sm" variant="primary" icon="plus" onclick={openNewScene}>New scene</Button>
-      {/if}
-    {/snippet}
-  </PageHeader>
+<PageLayout>
+  {#snippet header()}
+    <PageHeader
+      breadcrumbs={[{ label: 'Automation & Devices' }]}
+      title="Automations & scenes"
+      description="Create event-driven automations and multi-device scenes with visual rules."
+    >
+      {#snippet actions()}
+        {#if canWrite && tab === 'automations'}
+          <Button size="sm" variant="primary" icon="plus" onclick={openNewAutomation}>New automation</Button>
+        {:else if canWrite && tab === 'scenes'}
+          <Button size="sm" variant="primary" icon="plus" onclick={openNewScene}>New scene</Button>
+        {/if}
+      {/snippet}
+    </PageHeader>
+  {/snippet}
 
-  <div class="u-main-body" style="padding-top: var(--space-4)">
-    <Tabs items={subNavItems} bind:value={tab} />
+  <Tabs items={subNavItems} bind:value={tab} />
 
-    {#if tab === 'automations'}
-      {#if automations.length === 0}
-        <EmptyState title="No automations yet" description="Create your first trigger-and-action rule." />
-      {:else}
-        <div class="h-auto-list">
-          {#each automations as auto (auto.id)}
-            <AutomationCard {auto} {canTrigger} {canWrite} onedit={() => openEditAutomation(auto)} ondelete={() => (deleteAutoTarget = auto)} />
-          {/each}
-        </div>
-      {/if}
-    {:else if tab === 'scenes'}
-      {#if scenes.length === 0}
-        <EmptyState title="No scenes yet" description="Group entity targets into a reusable scene." />
-      {:else}
-        <div class="h-room-grid">
-          {#each scenes as scene (scene.id)}
-            <Card title={scene.name} description={scene.description}>
-                <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2)">
-                  <span style="font-size: 12px; color: var(--violet); font-weight: 500">{scene.entities.length} target{scene.entities.length === 1 ? '' : 's'}</span>
-                  <div style="display: flex; flex-wrap: wrap; gap: var(--space-2)">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    icon="zap"
-                    disabled={!canTrigger}
-                    onclick={() => void activateScene(scene.id)}
-                  >
-                    Activate
-                  </Button>
-                  {#if canWrite}
-                    <Button size="sm" variant="ghost" icon="pencil" onclick={() => openEditScene(scene)}>
-                      Edit
-                    </Button>
-                    <Button size="sm" variant="ghost" icon="trash" onclick={() => (deleteSceneTarget = scene)}>
-                      Delete
-                    </Button>
-                  {/if}
-                </div>
-              </div>
-            </Card>
-          {/each}
-        </div>
-      {/if}
+  {#if tab === 'automations'}
+    {#if automations.length === 0}
+      <EmptyState title="No automations yet" description="Create your first trigger-and-action rule." />
     {:else}
-      <Table columns={runColumns} rows={runs}>
-        {#snippet empty()}
-          <EmptyState title="No runs recorded yet" description="Trigger an automation to see execution history." />
-        {/snippet}
-      </Table>
+      <div class="h-auto-list">
+        {#each automations as auto (auto.id)}
+          <AutomationCard {auto} {canTrigger} {canWrite} onedit={() => openEditAutomation(auto)} ondelete={() => (deleteAutoTarget = auto)} />
+        {/each}
+      </div>
     {/if}
-  </div>
-</div>
+  {:else if tab === 'scenes'}
+    {#if scenes.length === 0}
+      <EmptyState title="No scenes yet" description="Group entity targets into a reusable scene." />
+    {:else}
+      <div class="h-room-grid">
+        {#each scenes as scene (scene.id)}
+          <Card title={scene.name} description={scene.description}>
+            <div class="h-scene-foot">
+              <span class="h-scene-count">{scene.entities.length} target{scene.entities.length === 1 ? '' : 's'}</span>
+              <div class="h-scene-acts">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon="zap"
+                  disabled={!canTrigger}
+                  onclick={() => void activateScene(scene.id)}
+                >
+                  Activate
+                </Button>
+                {#if canWrite}
+                  <Button size="sm" variant="ghost" icon="pencil" onclick={() => openEditScene(scene)}>
+                    Edit
+                  </Button>
+                  <Button size="sm" variant="ghost" icon="trash" onclick={() => (deleteSceneTarget = scene)}>
+                    Delete
+                  </Button>
+                {/if}
+              </div>
+            </div>
+          </Card>
+        {/each}
+      </div>
+    {/if}
+  {:else}
+    <Table columns={runColumns} rows={runs}>
+      {#snippet empty()}
+        <EmptyState title="No runs recorded yet" description="Trigger an automation to see execution history." />
+      {/snippet}
+    </Table>
+  {/if}
+</PageLayout>
 
-<Dialog
-  bind:open={autoDialogOpen}
+<Drawer
+  bind:open={autoDrawerOpen}
+  size="lg"
   title={autoIsNew ? 'Create automation' : `Edit ${draftAuto.name}`}
-  maxWidth="680px"
 >
-  <form onsubmit={submitAutomation} style="display: flex; flex-direction: column; gap: var(--space-4)">
+  <div class="h-drawer-form">
     <div class="h-form-grid">
       <Input label="Name" bind:value={draftAuto.name} required placeholder="Evening living room" />
       <Input label="Description" bind:value={draftAuto.description} placeholder="Optional summary" />
     </div>
     <Switch label="Automation enabled" bind:checked={draftAuto.enabled} />
 
-    <div style="display: flex; flex-direction: column; gap: var(--space-2)">
-      <div style="display: flex; align-items: center; justify-content: space-between">
-        <strong style="font-size: 13px">Triggers</strong>
-        <Button type="button" size="sm" variant="ghost" icon="plus" onclick={addTrigger}>Add trigger</Button>
+    <div class="h-drawer-group">
+      <div class="h-drawer-head">
+        <strong class="u-type-label">Triggers</strong>
+        <Button size="sm" variant="ghost" icon="plus" onclick={addTrigger}>Add trigger</Button>
       </div>
       {#each draftAuto.triggers as trig, idx (idx)}
         <div class="h-rule-row">
@@ -366,10 +367,10 @@
       {/each}
     </div>
 
-    <div style="display: flex; flex-direction: column; gap: var(--space-2)">
-      <div style="display: flex; align-items: center; justify-content: space-between">
-        <strong style="font-size: 13px">Actions</strong>
-        <Button type="button" size="sm" variant="ghost" icon="plus" onclick={addAction}>Add action</Button>
+    <div class="h-drawer-group">
+      <div class="h-drawer-head">
+        <strong class="u-type-label">Actions</strong>
+        <Button size="sm" variant="ghost" icon="plus" onclick={addAction}>Add action</Button>
       </div>
       {#each draftAuto.actions as act, idx (idx)}
         <div class="h-rule-row">
@@ -427,27 +428,29 @@
       {/each}
     </div>
 
-    <div style="display: flex; justify-content: flex-end; gap: var(--space-2)">
-      <Button type="button" variant="ghost" onclick={() => (autoDialogOpen = false)}>Cancel</Button>
-      <Button type="submit" variant="primary" loading={savingAuto}>Save automation</Button>
-    </div>
-  </form>
-</Dialog>
+  </div>
+  {#snippet footer()}
+    <Button variant="ghost" onclick={() => (autoDrawerOpen = false)}>Cancel</Button>
+    <Button variant="primary" loading={savingAuto} disabled={!draftAuto.name.trim()} onclick={() => void submitAutomation()}>
+      Save automation
+    </Button>
+  {/snippet}
+</Drawer>
 
-<Dialog
-  bind:open={sceneDialogOpen}
+<Drawer
+  bind:open={sceneDrawerOpen}
+  size="md"
   title={sceneIsNew ? 'Create scene' : `Edit ${draftScene.name}`}
-  maxWidth="620px"
 >
-  <form onsubmit={submitScene} style="display: flex; flex-direction: column; gap: var(--space-4)">
+  <div class="h-drawer-form">
     <div class="h-form-grid">
       <Input label="Name" bind:value={draftScene.name} required placeholder="Movie night" />
       <Input label="Description" bind:value={draftScene.description} placeholder="Optional description" />
     </div>
-    <div style="display: flex; flex-direction: column; gap: var(--space-2)">
-      <div style="display: flex; align-items: center; justify-content: space-between">
-        <strong style="font-size: 13px">Entity targets</strong>
-        <Button type="button" size="sm" variant="ghost" icon="plus" onclick={addSceneTarget}>Add target</Button>
+    <div class="h-drawer-group">
+      <div class="h-drawer-head">
+        <strong class="u-type-label">Entity targets</strong>
+        <Button size="sm" variant="ghost" icon="plus" onclick={addSceneTarget}>Add target</Button>
       </div>
       {#each draftScene.entities as target, idx (idx)}
         <div class="h-rule-row">
@@ -459,7 +462,6 @@
           ]} />
           <Select label="Entity" bind:value={target.entity_id} options={entityOptions} />
           <Button
-            type="button"
             size="sm"
             variant="ghost"
             icon="trash"
@@ -469,12 +471,14 @@
         </div>
       {/each}
     </div>
-    <div style="display: flex; justify-content: flex-end; gap: var(--space-2)">
-      <Button type="button" variant="ghost" onclick={() => (sceneDialogOpen = false)}>Cancel</Button>
-      <Button type="submit" variant="primary" loading={savingScene}>Save scene</Button>
-    </div>
-  </form>
-</Dialog>
+  </div>
+  {#snippet footer()}
+    <Button variant="ghost" onclick={() => (sceneDrawerOpen = false)}>Cancel</Button>
+    <Button variant="primary" loading={savingScene} disabled={!draftScene.name.trim()} onclick={() => void submitScene()}>
+      Save scene
+    </Button>
+  {/snippet}
+</Drawer>
 
 <ConfirmDialog
   open={deleteAutoTarget !== null}
@@ -505,5 +509,11 @@
 />
 
 <style>
-  .h-auto-list { display: flex; flex-direction: column; gap: 10px; }
+  .h-auto-list { display: flex; flex-direction: column; gap: var(--space-3); }
+  .h-scene-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
+  .h-scene-count { font-size: 12px; color: var(--violet); font-weight: 500; }
+  .h-scene-acts { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .h-drawer-form { display: flex; flex-direction: column; gap: var(--space-4); }
+  .h-drawer-group { display: flex; flex-direction: column; gap: var(--space-2); }
+  .h-drawer-head { display: flex; align-items: center; justify-content: space-between; }
 </style>

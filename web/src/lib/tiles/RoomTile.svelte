@@ -27,7 +27,7 @@
 <style>
   .rt { position: relative; height: 100%; min-height: 0; border-radius: var(--tile-radius, 20px); background: var(--tile-bg, var(--bg-100)); color: var(--ink); transition: background-color 220ms ease, color 220ms ease; }
   .rt.is-lit { background: var(--lit-bg, color-mix(in srgb, var(--warning) 22%, var(--bg-100))); color: var(--lit-ink, var(--ink)); }
-  .rt-open { display: flex; flex-direction: column; justify-content: flex-end; gap: 4px; width: 100%; height: 100%; padding: 18px 20px; border: 0; border-radius: inherit; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .rt-open { display: flex; flex-direction: column; justify-content: flex-end; gap: var(--space-1); width: 100%; height: 100%; padding: var(--space-5) var(--space-5); border: 0; border-radius: inherit; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
   .rt-open:focus-visible, .rt-light:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
   .rt-name { font-size: var(--tile-title, 20px); font-weight: 650; line-height: 1.2; }
   .rt-sub { font-size: 14px; opacity: 0.7; }

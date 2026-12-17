@@ -27,10 +27,9 @@
    * one tap per action, a room opens into a full sheet. The same card renders in the app
    * and on the display; only the surrounding colours and sizes differ.
    */
-  import { Button, CodeEditor, Dialog, Icon, Switch } from '@aelytud/kronos-ui';
+  import { Button, CodeEditor, Dialog, EnergyFlowDiagram, Icon, Switch } from '@aelytud/kronos-ui';
   import { getContext } from 'svelte';
   import CustomCard from './CustomCard.svelte';
-  import EnergyFlow from './EnergyFlow.svelte';
   import TrendChart from './TrendChart.svelte';
   import { api } from '$lib/api/client.js';
   import { entityIcon, formatRunDetail, formatRunStatus, hasPowerMeter, isControllable, isRunError, stateText } from '$lib/entity.js';
@@ -237,7 +236,19 @@
   <section class="hc">
     {@render head(card.title, energy && metered ? `${(energy.flow.homeW / 1000).toFixed(2)} kW now` : undefined, '/energy')}
     {#if energy && metered}
-      <div class="hc-grow"><EnergyFlow flow={energy.flow} compact={h < 5} /></div>
+      <div class="hc-grow">
+        <EnergyFlowDiagram
+          solarW={energy.flow.solarW}
+          homeW={energy.flow.homeW}
+          gridImportW={energy.flow.gridImportW}
+          gridExportW={energy.flow.gridExportW}
+          batteryChargeW={energy.flow.batteryChargeW}
+          batteryDischargeW={energy.flow.batteryDischargeW}
+          batterySocPct={energy.flow.batterySocPct}
+          hasBattery={energy.flow.hasBattery}
+          compact={h < 5}
+        />
+      </div>
     {:else}
       {@render empty('No power meter yet', 'Connect a meter, a smart plug or your inverter and the flow shows up here.', '/energy', 'How to connect one')}
     {/if}
@@ -367,16 +378,16 @@
 {#if sheet}<RoomSheet area={sheet} onclose={() => (sheet = null)} />{/if}
 
 <style>
-  .hc-blank { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 0; padding: 8px 12px; font-size: 14px; line-height: 20px; color: var(--ink-muted); text-align: center; text-wrap: balance; }
+  .hc-blank { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-1); min-height: 0; padding: var(--space-2) var(--space-3); font-size: 14px; line-height: 20px; color: var(--ink-muted); text-align: center; text-wrap: balance; }
   .hc-blank strong { color: var(--ink); font-size: 15px; font-weight: 600; }
-  .hc-blank a { display: inline-flex; align-items: center; gap: 2px; align-self: center; margin-top: 6px; color: var(--ink); font-weight: 500; text-decoration: none; }
+  .hc-blank a { display: inline-flex; align-items: center; gap: 2px; align-self: center; margin-top: var(--space-2); color: var(--ink); font-weight: 500; text-decoration: none; }
   .hc-blank a:hover { text-decoration: underline; text-underline-offset: 3px; }
   .hc-blank a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
   .hc-list[hidden] { display: none; }
-  .hc { display: flex; flex-direction: column; gap: 14px; height: 100%; min-height: 0; padding: 16px 18px 18px; border-radius: var(--tile-radius, 20px); background: var(--tile-bg, var(--bg-100)); color: var(--ink); overflow: hidden; transition: background-color 220ms ease; }
+  .hc { display: flex; flex-direction: column; gap: var(--space-4); height: 100%; min-height: 0; padding: var(--space-4) var(--space-5) var(--space-5); border-radius: var(--tile-radius, 20px); background: var(--tile-bg, var(--bg-100)); color: var(--ink); overflow: hidden; transition: background-color 220ms ease; }
   .hc.is-plain { padding: 0; background: none; overflow: visible; }
-  .hc-head { display: flex; align-items: center; gap: 10px; min-height: 32px; }
-  .hc-title { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none; color: var(--ink); font: inherit; font-size: var(--tile-name, 16px); font-weight: 600; text-decoration: none; cursor: pointer; }
+  .hc-head { display: flex; align-items: center; gap: var(--space-3); min-height: 32px; }
+  .hc-title { display: inline-flex; align-items: center; gap: var(--space-1); padding: 0; border: 0; background: none; color: var(--ink); font: inherit; font-size: var(--tile-name, 16px); font-weight: 600; text-decoration: none; cursor: pointer; }
   span.hc-title { cursor: default; }
   .hc-title :global(svg) { color: var(--ink-subtle); }
   .hc-title:hover :global(svg) { color: var(--ink); }
@@ -386,39 +397,39 @@
   .hc-code { margin-left: auto; display: grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 8px; background: none; color: var(--ink-muted); cursor: pointer; opacity: 0; transition: opacity 140ms ease, background-color 140ms ease; }
   .hc:hover .hc-code, .hc-code:focus-visible { opacity: 1; }
   .hc-code:hover { background: var(--bg-200); color: var(--ink); }
-  .hc-code-edit { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 16px; }
-  .hc-code-prev { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--ink-muted); }
-  .hc-code-frame { display: flex; flex: 1; min-height: 240px; padding: 16px; border-radius: 16px; background: var(--tile-bg, var(--bg-100)); box-shadow: inset 0 0 0 1px var(--line); }
+  .hc-code-edit { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: var(--space-4); }
+  .hc-code-prev { display: flex; flex-direction: column; gap: var(--space-2); font-size: 13px; color: var(--ink-muted); }
+  .hc-code-frame { display: flex; flex: 1; min-height: 240px; padding: var(--space-4); border-radius: 16px; background: var(--tile-bg, var(--bg-100)); box-shadow: inset 0 0 0 1px var(--line); }
   .hc-grow { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: safe center; }
   .hc-grow > :global(*) { width: 100%; }
   .hc-empty { margin: 0; color: var(--ink-muted); font-size: 14px; }
 
 
-  .hc-climate { container-type: size; min-height: 0; display: flex; flex-direction: column; justify-content: center; gap: 16px; flex: 1; }
+  .hc-climate { container-type: size; min-height: 0; display: flex; flex-direction: column; justify-content: center; gap: var(--space-4); flex: 1; }
 
-  .hc-scenes { display: grid; gap: 12px; height: 100%; min-height: 0; overflow: hidden; }
+  .hc-scenes { display: grid; gap: var(--space-3); height: 100%; min-height: 0; overflow: hidden; }
   .hc-scene { container-type: size; min-width: 0; min-height: 0; }
 
-  .hc-rooms { display: grid; gap: 12px; height: 100%; min-height: 0; overflow: hidden; }
+  .hc-rooms { display: grid; gap: var(--space-3); height: 100%; min-height: 0; overflow: hidden; }
   .hc-rooms > :global(*) { min-width: 0; min-height: 0; }
 
-  .hc-clock { container-type: size; justify-content: center; gap: 6px; }
+  .hc-clock { container-type: size; justify-content: center; gap: var(--space-2); }
   .hc-time { font-size: clamp(22px, min(19cqi, 48cqh), 132px); font-weight: 300; line-height: 1; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .hc-date { font-size: clamp(12px, min(4.6cqi, 12cqh), 18px); color: var(--ink-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-  .hc-alerts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; overflow: hidden; min-height: 0; }
-  .hc-alerts li { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 10px; border-radius: 14px; background: color-mix(in srgb, var(--warning) 14%, var(--tile-bg, var(--bg-100))); font-size: 15px; }
+  .hc-alerts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); overflow: hidden; min-height: 0; }
+  .hc-alerts li { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3); border-radius: 14px; background: color-mix(in srgb, var(--warning) 14%, var(--tile-bg, var(--bg-100))); font-size: 15px; }
   .hc-alerts li > span:nth-child(2) { flex: 1; }
   .hc-alert-ic { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: color-mix(in srgb, var(--warning) 22%, transparent); color: var(--warning); }
-  .hc-calm { display: flex; align-items: center; gap: 10px; margin: auto 0; color: var(--ink-muted); font-size: 15px; }
+  .hc-calm { display: flex; align-items: center; gap: var(--space-3); margin: auto 0; color: var(--ink-muted); font-size: 15px; }
   .hc-calm :global(svg) { color: var(--success); }
 
-  .hc-small { height: 34px; padding: 0 14px; border: 0; border-radius: 17px; background: var(--tile-well, var(--bg-200)); color: var(--ink); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
+  .hc-small { height: 34px; padding: 0 var(--space-4); border: 0; border-radius: 17px; background: var(--tile-well, var(--bg-200)); color: var(--ink); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
   .hc-alerts .hc-small { background: var(--ink); color: var(--bg-000); }
   .hc-small:disabled { opacity: 0.5; cursor: not-allowed; }
 
   .hc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; flex: 1; overflow: hidden; min-height: 0; }
-  .hc-list li { display: flex; align-items: center; gap: 10px; flex: none; height: 40px; }
+  .hc-list li { display: flex; align-items: center; gap: var(--space-3); flex: none; height: 40px; }
   .hc-more { font-size: 13px; }
   .hc-more a { color: var(--ink-muted); text-decoration: none; }
   .hc-more a:hover { color: var(--ink); }
@@ -428,6 +439,6 @@
   .hc-list-time { width: 44px; flex: none; font-size: 13px; color: var(--ink-subtle); font-variant-numeric: tabular-nums; }
   .hc-bad { font-size: 12px; color: var(--danger); }
 
-  .hc-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; overflow: hidden; min-height: 0; grid-auto-rows: minmax(120px, 1fr); --tile-bg: var(--tile-well, var(--bg-200)); --tile-well: var(--bg-100); }
+  .hc-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: var(--space-3); overflow: hidden; min-height: 0; grid-auto-rows: minmax(120px, 1fr); --tile-bg: var(--tile-well, var(--bg-200)); --tile-well: var(--bg-100); }
   .hc-big { margin: 0; font-size: 28px; font-weight: 300; }
 </style>

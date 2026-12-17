@@ -2,16 +2,15 @@
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import {
-    AccessManager,
-    ApiTokenManager,
     Button,
     Card,
     ConfirmDialog,
-    Dialog,
+    Drawer,
     EmptyState,
     Input,
     KeyValue,
     PageHeader,
+    PageLayout,
     Section,
     Select,
     SettingRow,
@@ -22,7 +21,6 @@
     pushToast,
     type TabItem
   } from '@aelytud/kronos-ui';
-  import { api } from '$lib/api/client.js';
   import { homeApi } from '$lib/api/homemanager.js';
   import { session } from '$lib/state/session.svelte.js';
   import {
@@ -40,6 +38,14 @@
   const initialTab = $derived(page.url.searchParams.get('tab') ?? 'general');
   let tab = $state('general');
   $effect(() => {
+    if (initialTab === 'access') {
+      void goto('/access', { replaceState: true });
+      return;
+    }
+    if (initialTab === 'tokens') {
+      void goto('/tokens', { replaceState: true });
+      return;
+    }
     tab = initialTab;
   });
 
@@ -48,7 +54,6 @@
   const overview = $derived(getOverview());
   const canManageAreas = $derived(session.can('devices.manage'));
   const canManageBridges = $derived(session.can('bridges.manage'));
-  const canTokens = $derived(session.can('tokens.manage'));
 
   const subNavItems = $derived.by<TabItem[]>(() => {
     const items: TabItem[] = [
@@ -56,12 +61,6 @@
     ];
     if (session.can('bridges.read')) {
       items.push({ value: 'integrations', label: 'Integrations', count: bridges.length });
-    }
-    if (canTokens) {
-      items.push({ value: 'tokens', label: 'API tokens' });
-    }
-    if (session.canViewAccess) {
-      items.push({ value: 'access', label: 'Access & Groups' });
     }
     return items;
   });
@@ -72,7 +71,7 @@
   }
 
   // Structured Area/Room CRUD
-  let areaDialogOpen = $state(false);
+  let areaDrawerOpen = $state(false);
   let areaIsNew = $state(true);
   let draftArea = $state<AreaItem>({ id: '', name: '', floor: 'ground', icon: 'home' });
   let savingArea = $state(false);
@@ -81,21 +80,21 @@
   function openNewArea(): void {
     areaIsNew = true;
     draftArea = { id: '', name: '', floor: 'ground', icon: 'home' };
-    areaDialogOpen = true;
+    areaDrawerOpen = true;
   }
 
   function openEditArea(item: AreaItem): void {
     areaIsNew = false;
     draftArea = { ...item };
-    areaDialogOpen = true;
+    areaDrawerOpen = true;
   }
 
-  async function submitArea(e: SubmitEvent): Promise<void> {
-    e.preventDefault();
+  async function submitArea(): Promise<void> {
+    if (!draftArea.name.trim() || !draftArea.floor.trim()) return;
     savingArea = true;
     try {
       await saveArea(draftArea, areaIsNew);
-      areaDialogOpen = false;
+      areaDrawerOpen = false;
       pushToast({ title: areaIsNew ? 'Room added' : 'Room updated', tone: 'success' });
     } catch (err) {
       pushToast({ title: errorMessage(err), tone: 'danger' });
@@ -106,12 +105,12 @@
 
   // Bridge pairing state
   let pairingBridge = $state<string | null>(null);
-  let pairDialogBridge = $state<BridgeItem | null>(null);
+  let pairDrawerBridge = $state<BridgeItem | null>(null);
   let pairCode = $state('');
 
   function openPair(b: BridgeItem): void {
     if (b.id === 'matter' || b.id === 'esphome') {
-      pairDialogBridge = b;
+      pairDrawerBridge = b;
       pairCode = '';
       return;
     }
@@ -122,7 +121,7 @@
     pairingBridge = bridgeId;
     try {
       const res = await startPairing(bridgeId, { code, durationSec: 120 });
-      pairDialogBridge = null;
+      pairDrawerBridge = null;
       pairCode = '';
       pushToast({ title: res.message, tone: 'info' });
     } catch (err) {
@@ -142,7 +141,7 @@
     area_id: string;
   }
   let bridgeConfigs = $state<BridgeConfigItem[]>([]);
-  let cfgDialogBridge = $state<BridgeItem | null>(null);
+  let cfgDrawerBridge = $state<BridgeItem | null>(null);
   let cfgEnabled = $state(false);
   let cfgEndpoint = $state('');
   let z2mHost = $state('127.0.0.1');
@@ -187,7 +186,7 @@
   function openBridgeConfig(b: BridgeItem): void {
     const rec = bridgeConfigs.find((c) => c.id === b.id);
     const cfg = rec?.config ?? {};
-    cfgDialogBridge = b;
+    cfgDrawerBridge = b;
     cfgEnabled = rec?.enabled ?? b.enabled;
     cfgEndpoint = rec?.endpoint ?? b.endpoint;
     if (b.id === 'zigbee_mqtt') {
@@ -217,10 +216,9 @@
     ];
   }
 
-  async function submitBridgeConfig(e: SubmitEvent): Promise<void> {
-    e.preventDefault();
-    if (!cfgDialogBridge) return;
-    const id = cfgDialogBridge.id;
+  async function submitBridgeConfig(): Promise<void> {
+    if (!cfgDrawerBridge) return;
+    const id = cfgDrawerBridge.id;
     savingCfg = true;
     try {
       let endpoint = cfgEndpoint.trim();
@@ -253,7 +251,7 @@
       }
       await saveBridgeConfig(id, { enabled: cfgEnabled, endpoint, config });
       await loadBridgeConfigs();
-      cfgDialogBridge = null;
+      cfgDrawerBridge = null;
       pushToast({ title: 'Bridge configuration saved', tone: 'success' });
     } catch (err) {
       pushToast({ title: errorMessage(err), tone: 'danger' });
@@ -263,13 +261,13 @@
   }
 
   async function resetCfg(): Promise<void> {
-    if (!cfgDialogBridge) return;
-    const id = cfgDialogBridge.id;
+    if (!cfgDrawerBridge) return;
+    const id = cfgDrawerBridge.id;
     savingCfg = true;
     try {
       await resetBridgeConfig(id);
       await loadBridgeConfigs();
-      cfgDialogBridge = null;
+      cfgDrawerBridge = null;
       pushToast({ title: 'Bridge configuration reset to default', tone: 'info' });
     } catch (err) {
       pushToast({ title: errorMessage(err), tone: 'danger' });
@@ -279,159 +277,164 @@
   }
 </script>
 
-<div class="u-main-col">
-  <PageHeader
-    breadcrumbs={[{ label: 'System' }]}
-    title="Settings"
-    description="Manage rooms, protocol integrations, personal API tokens, and Authentik group permissions in one place."
-  />
+<PageLayout variant="settings">
+  {#snippet header()}
+    <PageHeader
+      breadcrumbs={[{ label: 'System' }]}
+      title="Settings"
+      description="Manage rooms and protocol integrations."
+    />
+  {/snippet}
 
-  <div class="h-settings-body">
-    <Tabs items={subNavItems} value={tab} onchange={switchTab} />
+  <Tabs items={subNavItems} value={tab} onchange={switchTab} />
 
-    {#if tab === 'general'}
-      <Section title="Rooms & areas">
-        {#snippet aside()}
-          {#if canManageAreas}
-            <Button size="sm" variant="primary" icon="plus" onclick={openNewArea}>Add room</Button>
-          {/if}
-        {/snippet}
-        {#if areas.length === 0}
-          <EmptyState title="No rooms defined" description="Add rooms such as Living room, Kitchen, or Utility rack." />
-        {:else}
-          <div class="h-room-grid">
-            {#each areas as area (area.id)}
-              <Card title={area.name} description={`Floor: ${area.floor} · ID: ${area.id}`}>
-                {#if canManageAreas}
-                  <div style="display: flex; gap: var(--space-2); margin-left: -8px">
-                    <Button size="sm" variant="ghost" icon="pencil" onclick={() => openEditArea(area)}>Edit</Button>
-                    <Button size="sm" variant="ghost" icon="trash" onclick={() => (deleteAreaTarget = area)}>Delete</Button>
-                  </div>
-                {/if}
-              </Card>
-            {/each}
-          </div>
+  {#if tab === 'general'}
+    <Section title="Rooms & areas">
+      {#snippet aside()}
+        {#if canManageAreas}
+          <Button size="sm" variant="primary" icon="plus" onclick={openNewArea}>Add room</Button>
         {/if}
-      </Section>
-
-      <Section title="Runtime & storage">
-        <SettingRow title="History and energy samples" description="Where Homemanager keeps measurements over time.">
-          {#if overview?.summary.storage.includes('postgres')}
-            <span class="h-store">PostgreSQL with TimescaleDB</span>
-          {:else}
-            <span class="h-store is-warn">In memory, lost on restart</span>
-          {/if}
-        </SettingRow>
-      </Section>
-    {:else if tab === 'integrations'}
-      <Section title="Protocol bridges">
+      {/snippet}
+      {#if areas.length === 0}
+        <EmptyState title="No rooms defined" description="Add rooms such as Living room, Kitchen, or Utility rack." />
+      {:else}
         <div class="h-room-grid">
-          {#each bridges as bridge (bridge.id)}
-            <Card title={bridge.name} description={`${bridge.kind} · ${bridge.endpoint}`}>
-              {#snippet aside()}
-                <Status tone={bridge.status === 'online' ? 'success' : bridge.status === 'degraded' ? 'warning' : 'info'}>
-                  {bridge.status}
-                </Status>
-              {/snippet}
-              <KeyValue
-                items={[
-                  { label: 'Devices', value: bridge.deviceCount },
-                  { label: 'Entities', value: bridge.entityCount },
-                  { label: 'Detail', value: bridge.detail }
-                ]}
-              />
-              {#if canManageBridges}
-                <div style="margin-top: var(--space-3); display: flex; flex-wrap: wrap; gap: var(--space-2)">
-                  {#if bridge.enabled}
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      loading={pairingBridge === bridge.id}
-                      onclick={() => openPair(bridge)}
-                    >
-                      Start pairing
-                    </Button>
-                  {/if}
-                  <Button size="sm" variant="ghost" icon="sliders" onclick={() => openBridgeConfig(bridge)}>
-                    Configure
-                  </Button>
+          {#each areas as area (area.id)}
+            <Card title={area.name} description={`Floor: ${area.floor} · ID: ${area.id}`}>
+              {#if canManageAreas}
+                <div class="h-card-actions">
+                  <Button size="sm" variant="ghost" icon="pencil" onclick={() => openEditArea(area)}>Edit</Button>
+                  <Button size="sm" variant="ghost" icon="trash" onclick={() => (deleteAreaTarget = area)}>Delete</Button>
                 </div>
               {/if}
             </Card>
           {/each}
         </div>
-      </Section>
-    {:else if tab === 'tokens'}
-      <ApiTokenManager
-        {api}
-        userPermissions={session.user?.permissions ?? []}
-        isAdmin={session.isAdmin}
-        samplePath="/api/v1/overview"
-      />
-    {:else if tab === 'access'}
-      <AccessManager {api} canManage={session.canManageAccess} />
-    {/if}
-  </div>
-</div>
+      {/if}
+    </Section>
 
-<Dialog bind:open={areaDialogOpen} title={areaIsNew ? 'Add room' : `Edit ${draftArea.name}`}>
-  <form onsubmit={submitArea} style="display: flex; flex-direction: column; gap: var(--space-3)">
+    <Section title="Runtime & storage">
+      <SettingRow title="History and energy samples" description="Where Homemanager keeps measurements over time.">
+        {#if overview?.summary.storage.includes('postgres')}
+          <span class="h-store">PostgreSQL with TimescaleDB</span>
+        {:else}
+          <span class="h-store is-warn">In memory, lost on restart</span>
+        {/if}
+      </SettingRow>
+    </Section>
+  {:else if tab === 'integrations'}
+    <Section title="Protocol bridges">
+      <div class="h-room-grid">
+        {#each bridges as bridge (bridge.id)}
+          <Card title={bridge.name} description={`${bridge.kind} · ${bridge.endpoint}`}>
+            {#snippet aside()}
+              <Status tone={bridge.status === 'online' ? 'success' : bridge.status === 'degraded' ? 'warning' : 'info'}>
+                {bridge.status}
+              </Status>
+            {/snippet}
+            <KeyValue
+              items={[
+                { label: 'Devices', value: bridge.deviceCount },
+                { label: 'Entities', value: bridge.entityCount },
+                { label: 'Detail', value: bridge.detail }
+              ]}
+            />
+            {#if canManageBridges}
+              <div class="h-bridge-actions">
+                {#if bridge.enabled}
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    loading={pairingBridge === bridge.id}
+                    onclick={() => openPair(bridge)}
+                  >
+                    Start pairing
+                  </Button>
+                {/if}
+                <Button size="sm" variant="ghost" icon="sliders" onclick={() => openBridgeConfig(bridge)}>
+                  Configure
+                </Button>
+              </div>
+            {/if}
+          </Card>
+        {/each}
+      </div>
+    </Section>
+  {/if}
+</PageLayout>
+
+<Drawer
+  bind:open={areaDrawerOpen}
+  size="md"
+  title={areaIsNew ? 'Add room' : `Edit ${draftArea.name}`}
+  description="Rooms group devices in your home and display tiles."
+>
+  <div class="h-drawer-form">
     <Input label="Room name" bind:value={draftArea.name} required placeholder="Sunroom" />
     <Input label="Floor" bind:value={draftArea.floor} required placeholder="ground" />
-    <div style="display: flex; justify-content: flex-end; gap: var(--space-2)">
-      <Button type="button" variant="ghost" onclick={() => (areaDialogOpen = false)}>Cancel</Button>
-      <Button type="submit" variant="primary" loading={savingArea}>Save</Button>
-    </div>
-  </form>
-</Dialog>
+  </div>
+  {#snippet footer()}
+    <Button variant="ghost" onclick={() => (areaDrawerOpen = false)}>Cancel</Button>
+    <Button
+      variant="primary"
+      loading={savingArea}
+      disabled={!draftArea.name.trim() || !draftArea.floor.trim()}
+      onclick={() => void submitArea()}
+    >
+      Save
+    </Button>
+  {/snippet}
+</Drawer>
 
-<Dialog
-  open={pairDialogBridge !== null}
-  title={`Pair ${pairDialogBridge?.name ?? 'device'}`}
-  description={pairDialogBridge?.id === 'matter'
+<Drawer
+  open={pairDrawerBridge !== null}
+  size="md"
+  title={`Pair ${pairDrawerBridge?.name ?? 'device'}`}
+  description={pairDrawerBridge?.id === 'matter'
     ? 'Enter the Matter QR payload or 11-digit manual pairing code from the device label.'
     : 'Enter the ESPHome node IP address or hostname to register it.'}
-  onclose={() => (pairDialogBridge = null)}
+  onclose={() => (pairDrawerBridge = null)}
 >
-  <form
-    onsubmit={(e) => {
-      e.preventDefault();
-      if (pairDialogBridge) void runPair(pairDialogBridge.id, pairCode);
-    }}
-    style="display: flex; flex-direction: column; gap: var(--space-3)"
-  >
+  <div class="h-drawer-form">
     <Input
-      label={pairDialogBridge?.id === 'matter' ? 'Pairing code' : 'Host / IP'}
+      label={pairDrawerBridge?.id === 'matter' ? 'Pairing code' : 'Host / IP'}
       bind:value={pairCode}
       required
-      placeholder={pairDialogBridge?.id === 'matter' ? '34970112332' : '10.10.20.51'}
+      placeholder={pairDrawerBridge?.id === 'matter' ? '34970112332' : '10.10.20.51'}
     />
-    <div style="display: flex; justify-content: flex-end; gap: var(--space-2)">
-      <Button type="button" variant="ghost" onclick={() => (pairDialogBridge = null)}>Cancel</Button>
-      <Button type="submit" variant="primary" loading={pairingBridge !== null} disabled={!pairCode.trim()}>
-        Start pairing
-      </Button>
-    </div>
-  </form>
-</Dialog>
+  </div>
+  {#snippet footer()}
+    <Button variant="ghost" onclick={() => (pairDrawerBridge = null)}>Cancel</Button>
+    <Button
+      variant="primary"
+      loading={pairingBridge !== null}
+      disabled={!pairCode.trim()}
+      onclick={() => {
+        if (pairDrawerBridge) void runPair(pairDrawerBridge.id, pairCode);
+      }}
+    >
+      Start pairing
+    </Button>
+  {/snippet}
+</Drawer>
 
-<Dialog
-  open={cfgDialogBridge !== null}
-  title={`Configure ${cfgDialogBridge?.name ?? 'bridge'}`}
-  maxWidth={cfgDialogBridge?.id === 'esphome' ? '720px' : '520px'}
-  onclose={() => (cfgDialogBridge = null)}
+<Drawer
+  open={cfgDrawerBridge !== null}
+  size={cfgDrawerBridge?.id === 'esphome' ? 'lg' : 'md'}
+  title={`Configure ${cfgDrawerBridge?.name ?? 'bridge'}`}
+  onclose={() => (cfgDrawerBridge = null)}
 >
-  <form onsubmit={submitBridgeConfig} style="display: flex; flex-direction: column; gap: var(--space-3)">
+  <div class="h-drawer-form">
     <Switch label="Bridge enabled" bind:checked={cfgEnabled} />
 
-    {#if cfgDialogBridge?.id === 'matter' || cfgDialogBridge?.id === 'zwave'}
+    {#if cfgDrawerBridge?.id === 'matter' || cfgDrawerBridge?.id === 'zwave'}
       <Input
         label="WebSocket URL"
         bind:value={cfgEndpoint}
         required
-        placeholder={cfgDialogBridge.id === 'matter' ? 'ws://127.0.0.1:5580/ws' : 'ws://127.0.0.1:3000'}
+        placeholder={cfgDrawerBridge.id === 'matter' ? 'ws://127.0.0.1:5580/ws' : 'ws://127.0.0.1:3000'}
       />
-    {:else if cfgDialogBridge?.id === 'zigbee_mqtt'}
+    {:else if cfgDrawerBridge?.id === 'zigbee_mqtt'}
       <div class="h-form-grid">
         <Input label="MQTT broker host" bind:value={z2mHost} required placeholder="127.0.0.1" />
         <Input label="MQTT port" type="number" bind:value={z2mPort} required placeholder="1883" />
@@ -444,10 +447,10 @@
         <Input label="MQTT username" optional bind:value={z2mUsername} />
         <Input label="MQTT password" optional type="password" bind:value={z2mPassword} />
       </div>
-    {:else if cfgDialogBridge?.id === 'esphome'}
-      <div style="display: flex; align-items: center; justify-content: space-between">
-        <strong style="font-size: 13px">ESPHome nodes</strong>
-        <Button type="button" size="sm" variant="ghost" icon="plus" onclick={addEspNode}>Add node</Button>
+    {:else if cfgDrawerBridge?.id === 'esphome'}
+      <div class="h-drawer-head-row">
+        <strong class="u-type-label">ESPHome nodes</strong>
+        <Button size="sm" variant="ghost" icon="plus" onclick={addEspNode}>Add node</Button>
       </div>
       {#each espNodes as node, idx (idx)}
         <div class="h-rule-row">
@@ -464,7 +467,6 @@
             <Input label="API password" optional type="password" bind:value={node.password} />
           </div>
           <Button
-            type="button"
             size="sm"
             variant="ghost"
             icon="trash"
@@ -473,16 +475,17 @@
         </div>
       {/each}
     {/if}
-
-    <div style="display: flex; justify-content: space-between; gap: var(--space-2); margin-top: var(--space-2)">
-      <Button type="button" variant="ghost" loading={savingCfg} onclick={() => void resetCfg()}>Reset to default</Button>
-      <div style="display: flex; gap: var(--space-2)">
-        <Button type="button" variant="ghost" onclick={() => (cfgDialogBridge = null)}>Cancel</Button>
-        <Button type="submit" variant="primary" loading={savingCfg}>Save</Button>
+  </div>
+  {#snippet footer()}
+    <div class="h-drawer-foot">
+      <Button variant="ghost" loading={savingCfg} onclick={() => void resetCfg()}>Reset to default</Button>
+      <div class="h-drawer-foot-end">
+        <Button variant="ghost" onclick={() => (cfgDrawerBridge = null)}>Cancel</Button>
+        <Button variant="primary" loading={savingCfg} onclick={() => void submitBridgeConfig()}>Save</Button>
       </div>
     </div>
-  </form>
-</Dialog>
+  {/snippet}
+</Drawer>
 
 <ConfirmDialog
   open={deleteAreaTarget !== null}
@@ -501,4 +504,10 @@
 <style>
   .h-store { font-size: 14px; color: var(--ink); }
   .h-store.is-warn { color: var(--warning); }
+  .h-card-actions { display: flex; gap: var(--space-2); }
+  .h-bridge-actions { margin-top: var(--space-3); display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .h-drawer-form { display: flex; flex-direction: column; gap: var(--space-4); }
+  .h-drawer-head-row { display: flex; align-items: center; justify-content: space-between; }
+  .h-drawer-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); width: 100%; }
+  .h-drawer-foot-end { display: flex; gap: var(--space-2); }
 </style>

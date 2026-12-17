@@ -2,111 +2,6 @@
 @import "tailwindcss";
 @import "@aelytud/kronos-ui/tailwind.css";
 
-.h-login-grid {
-  display: grid;
-  grid-template-columns: 1fr 440px;
-  min-height: 100vh;
-  background: var(--bg-000);
-}
-
-.h-login-left {
-  position: relative;
-  isolation: isolate;
-  display: flex;
-  flex-direction: column;
-  padding: var(--space-12);
-}
-
-.h-login-form-wrap {
-  flex: 1;
-  display: flex;
-  align-items: center;
-}
-
-.h-login-form {
-  width: 320px;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-
-.h-login-title {
-  margin: 0 0 var(--space-2);
-  font-size: 32px;
-  line-height: 38px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-}
-
-.h-login-right {
-  margin: var(--space-2);
-  border-radius: var(--radius-lg);
-  background: var(--bg-100);
-  padding: var(--space-8);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-
-.h-scene-strip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  align-items: center;
-}
-
-.h-scene-tiles {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
-  gap: var(--space-2);
-}
-
-.h-topo-wrap {
-  padding: 0 var(--s-gutter, 32px) var(--space-6);
-  height: clamp(500px, 68vh, 820px);
-  display: flex;
-  flex-direction: column;
-}
-
-.h-control-stack {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-
-.h-settings-body {
-  padding: 0 var(--s-gutter, 32px) var(--space-8);
-  display: flex;
-  flex-direction: column;
-  gap: 28px;
-}
-
-.h-settings-row {
-  display: grid;
-  grid-template-columns: 240px 1fr;
-  gap: var(--space-8);
-}
-
-.h-settings-fields {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  max-width: 560px;
-}
-
-.h-energy-hero {
-  display: grid;
-  grid-template-columns: minmax(0, 1.5fr) minmax(260px, 1fr);
-  gap: var(--space-4);
-  align-items: stretch;
-}
-
-.h-energy-gauges {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-3);
-}
-
 .h-room-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
@@ -131,16 +26,6 @@
 }
 
 @media (max-width: 960px) {
-  .h-login-grid {
-    grid-template-columns: 1fr;
-  }
-  .h-login-right {
-    display: none;
-  }
-  .h-energy-hero {
-    grid-template-columns: 1fr;
-  }
-  .h-settings-row,
   .h-form-grid,
   .h-rule-row {
     grid-template-columns: 1fr;

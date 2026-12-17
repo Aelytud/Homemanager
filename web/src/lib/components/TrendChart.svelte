@@ -56,5 +56,5 @@
   .tc-max, .tc-min { position: absolute; right: 0; font-size: 11px; color: var(--ink-muted); }
   .tc-max { top: -2px; }
   .tc-min { bottom: -2px; }
-  .tc-tip { position: absolute; top: -4px; transform: translateX(-50%); padding: 1px 6px; border-radius: var(--radius-sm); background: var(--bg-300); color: var(--ink); font-size: 11.5px; white-space: nowrap; pointer-events: none; }
+  .tc-tip { position: absolute; top: -4px; transform: translateX(-50%); padding: 1px var(--space-2); border-radius: var(--radius-sm); background: var(--bg-300); color: var(--ink); font-size: 11.5px; white-space: nowrap; pointer-events: none; }
 </style>

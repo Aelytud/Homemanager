@@ -3,6 +3,7 @@
     Callout,
     EmptyState,
     KronosShell,
+    PageLayout,
     ToastViewport,
     keyboardActions, installKeyNav,
     kronosApps,
@@ -233,11 +234,27 @@
         active: p.startsWith('/logs')
       });
     }
+    if (session.canViewAccess) {
+      systemItems.push({
+        label: 'Access & Groups',
+        href: '/access',
+        icon: 'shield' as const,
+        active: p.startsWith('/access')
+      });
+    }
+    if (session.can('tokens.manage')) {
+      systemItems.push({
+        label: 'API tokens',
+        href: '/tokens',
+        icon: 'key' as const,
+        active: p.startsWith('/tokens')
+      });
+    }
     systemItems.push({
       label: 'Settings',
       href: '/settings',
       icon: 'settings' as const,
-      active: p.startsWith('/settings') || p.startsWith('/bridges')
+      active: p.startsWith('/settings')
     });
 
     const groups: NavGroupDef[] = [];
@@ -294,11 +311,9 @@
     principal={session.shellPrincipal}
     settingsHref="/settings"
     brandLinks={[
-      { label: 'Wall display', icon: 'monitor', href: '/display' },
-      { label: 'Bridges', icon: 'router', href: '/bridges' },
-      { label: 'Integrations', icon: 'plug', href: '/settings?tab=integrations' }
+      { label: 'Wall display', icon: 'monitor', href: '/display' }
     ]}
-    accessHref={session.canViewAccess ? '/settings?tab=access' : undefined}
+    accessHref={session.canViewAccess ? '/access' : undefined}
     onSignOut={() => {
       disconnectWs();
       void session.logout();
@@ -307,18 +322,18 @@
     {#snippet logo()}<img src="/logo.svg" alt="" width="32" height="32" />{/snippet}
 
     {#if session.user && !hasAnyPermission}
-      <div class="h-settings-body" style="padding-top: var(--space-6)">
+      <PageLayout variant="settings">
         <Callout tone="warning" word="No permissions assigned">
           Signed in as <strong>{session.user.displayName ?? session.user.username}</strong>
           with Authentik groups:
           <code>{(session.user.groups ?? []).join(', ') || '(none)'}</code>.
-          Matching <code>grp-homemanager-*</code> groups are auto-discovered and start with read-only empty permissions until an administrator configures them in Settings → Access.
+          Matching <code>grp-homemanager-*</code> groups are auto-discovered and start with read-only empty permissions until an administrator configures them in Access &amp; Groups.
         </Callout>
         <EmptyState
           title="Waiting for access"
           description="Ask a Homemanager administrator to enable permissions for your group."
         />
-      </div>
+      </PageLayout>
     {:else}
       {@render children()}
     {/if}

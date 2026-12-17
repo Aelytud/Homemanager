@@ -108,7 +108,7 @@
 </div>
 
 <style>
-  .ts { container-type: inline-size; position: relative; display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; isolation: isolate; }
+  .ts { container-type: inline-size; position: relative; display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); width: 100%; isolation: isolate; }
   .ts::before { content: ''; position: absolute; inset: -40% -10%; z-index: -1; background: radial-gradient(closest-side, var(--glow, transparent), transparent); opacity: 0; transition: opacity 400ms ease; pointer-events: none; }
   .ts.is-up { --glow: color-mix(in srgb, var(--warning) 16%, transparent); }
   .ts.is-down { --glow: color-mix(in srgb, var(--sky) 16%, transparent); }
@@ -119,7 +119,7 @@
   .ts-btn:active { transform: scale(0.9); transition-duration: 80ms; }
   .ts-btn:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 
-  .ts-mid { display: flex; flex-direction: column; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+  .ts-mid { display: flex; flex-direction: column; align-items: center; gap: var(--space-2); flex: 1; min-width: 0; }
   .ts-val { font-size: var(--val-fit, calc(var(--btn) * 0.7)); display: inline-grid; grid-template-columns: auto auto; align-items: start; font-weight: 300; font-variant-numeric: tabular-nums; line-height: 1; }
   .ts-num { grid-area: 1 / 1; }
   .ts-deg { grid-area: 1 / 2; }

@@ -10,6 +10,7 @@
     Inspector,
     KeyValue,
     PageHeader,
+    PageLayout,
     Select,
     Slider,
     Status,
@@ -259,86 +260,85 @@
   <Status tone={d?.status === 'online' ? 'success' : d?.status === 'offline' ? 'danger' : 'warning'}>{d?.status ?? 'unknown'}</Status>
 {/snippet}
 
-<div style="display: flex; flex: 1; min-width: 0; min-height: 0">
-  <div class="u-main-col">
+<PageLayout variant="split">
+  {#snippet header()}
     <PageHeader
-      breadcrumbs={[{ label: 'Home & Control' }]}
+      breadcrumbs={[{ label: 'Automation & Devices' }]}
       title="Devices"
       description="Everything paired with the home: where it is, how it is connected and whether it answers. Switch things on the Home page."
     />
+  {/snippet}
 
-    <div class="u-main-body">
-      <FilterBar
-        fields={filterFields}
-        bind:filters
-        bind:search={query}
-        searchPlaceholder="Search name, id or protocol"
-        summary={`${filteredEntities.length} of ${entities.length}`}
-      />
+  <FilterBar
+    fields={filterFields}
+    bind:filters
+    bind:search={query}
+    searchPlaceholder="Search name, id or protocol"
+    summary={`${filteredEntities.length} of ${entities.length}`}
+  />
 
-        <Table {columns} rows={filteredEntities} selectable bind:selection onrowclick={(e) => (selectedEntityId = e.id)} selected={selectedEntityId}>
-          {#snippet bulkActions()}
-            <Button size="sm" disabled={!canControl} onclick={() => void bulk(true)}>Turn on</Button>
-            <Button size="sm" disabled={!canControl} onclick={() => void bulk(false)}>Turn off</Button>
-          {/snippet}
-          {#snippet empty()}No device matches these filters.{/snippet}
-        </Table>
-    </div>
-  </div>
+  <Table {columns} rows={filteredEntities} selectable bind:selection onrowclick={(e) => (selectedEntityId = e.id)} selected={selectedEntityId}>
+    {#snippet bulkActions()}
+      <Button size="sm" disabled={!canControl} onclick={() => void bulk(true)}>Turn on</Button>
+      <Button size="sm" disabled={!canControl} onclick={() => void bulk(false)}>Turn off</Button>
+    {/snippet}
+    {#snippet empty()}No device matches these filters.{/snippet}
+  </Table>
 
-  {#if selectedEntity}
-    {@const climateCurrent =
-      entityCurrentTemp(selectedEntity) ??
-      entities.find((e) => e.areaId && e.areaId === selectedEntity.areaId && e.domain === 'sensor' && e.unit === '°C')?.numericValue ??
-      null}
-    <Inspector
-      title={selectedEntity.name}
-      subtitle={`${selectedEntity.id} · ${selectedEntity.protocol}`}
-      key={selectedEntity.id}
-      onclose={() => (selectedEntityId = null)}
-    >
-      {#snippet status()}
-        <Status tone={selectedDevice?.status === 'online' ? 'success' : 'warning'}>
-          {selectedDevice?.status ?? 'online'}
-        </Status>
-        <Badge tone={protocolTone(selectedEntity.protocol)} dot>{selectedEntity.protocol}</Badge>
-      {/snippet}
+  {#snippet inspector()}
+    {#if selectedEntity}
+      {@const climateCurrent =
+        entityCurrentTemp(selectedEntity) ??
+        entities.find((e) => e.areaId && e.areaId === selectedEntity.areaId && e.domain === 'sensor' && e.unit === '°C')?.numericValue ??
+        null}
+      <Inspector
+        title={selectedEntity.name}
+        subtitle={`${selectedEntity.id} · ${selectedEntity.protocol}`}
+        key={selectedEntity.id}
+        onclose={() => (selectedEntityId = null)}
+      >
+        {#snippet status()}
+          <Status tone={selectedDevice?.status === 'online' ? 'success' : 'warning'}>
+            {selectedDevice?.status ?? 'online'}
+          </Status>
+          <Badge tone={protocolTone(selectedEntity.protocol)} dot>{selectedEntity.protocol}</Badge>
+        {/snippet}
 
-      <div style="display: flex; flex-direction: column; gap: var(--space-4)">
-        {#if selectedEntity.domain === 'climate'}
-          <ThermostatDial
-            target={entityTargetTemp(selectedEntity) ?? 21}
-            current={climateCurrent}
-            unit="°C"
-            onchange={(t) =>
-              void (canControl && sendCommand(selectedEntity.id, 'set_temperature', { temperature: t }))}
-          />
-        {:else if selectedEntity.domain === 'cover'}
-          {#if canControl}
-            <Slider
-              label="Position (%)"
-              value={entityPosition(selectedEntity)}
-              min={0}
-              max={100}
-              onchange={(pos) =>
-                void sendCommand(selectedEntity.id, 'set_position', { position: pos })}
+        <div class="dv-inspector">
+          {#if selectedEntity.domain === 'climate'}
+            <ThermostatDial
+              target={entityTargetTemp(selectedEntity) ?? 21}
+              current={climateCurrent}
+              unit="°C"
+              onchange={(t) =>
+                void (canControl && sendCommand(selectedEntity.id, 'set_temperature', { temperature: t }))}
             />
+          {:else if selectedEntity.domain === 'cover'}
+            {#if canControl}
+              <Slider
+                label="Position (%)"
+                value={entityPosition(selectedEntity)}
+                min={0}
+                max={100}
+                onchange={(pos) =>
+                  void sendCommand(selectedEntity.id, 'set_position', { position: pos })}
+              />
+            {/if}
+          {:else if selectedEntity.capabilities.includes('brightness')}
+            {#if canControl}
+              <Slider
+                label="Brightness (%)"
+                value={entityBrightness(selectedEntity)}
+                min={0}
+                max={100}
+                onchange={(b) =>
+                  void sendCommand(selectedEntity.id, 'set_brightness', { brightness: b })}
+              />
+            {/if}
           {/if}
-        {:else if selectedEntity.capabilities.includes('brightness')}
-          {#if canControl}
-            <Slider
-              label="Brightness (%)"
-              value={entityBrightness(selectedEntity)}
-              min={0}
-              max={100}
-              onchange={(b) =>
-                void sendCommand(selectedEntity.id, 'set_brightness', { brightness: b })}
-            />
-          {/if}
-        {/if}
 
-        {#if selectedEntity.domain === 'lock'}
-          <div style="display: flex; gap: var(--space-2)">
+          {#if selectedEntity.domain === 'lock'}
+            <div class="dv-lock-acts">
             <Button
               size="sm"
               variant="secondary"
@@ -416,7 +416,8 @@
       </div>
     </Inspector>
   {/if}
-</div>
+  {/snippet}
+</PageLayout>
 
 <ConfirmDialog
   open={deleteEntityOpen}
@@ -447,4 +448,6 @@
   .dv-meta { display: flex; flex-direction: column; gap: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--line); }
   .dv-meta-title { font-size: 13px; color: var(--ink); }
   .dv-meta-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .dv-inspector { display: flex; flex-direction: column; gap: var(--space-4); }
+  .dv-lock-acts { display: flex; gap: var(--space-2); }
 </style>

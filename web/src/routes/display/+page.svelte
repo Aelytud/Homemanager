@@ -110,8 +110,8 @@
     inset: 0;
     display: flex;
     flex-direction: column;
-    gap: 24px;
-    padding: 28px 36px 40px;
+    gap: var(--space-6);
+    padding: var(--space-6) var(--space-8) var(--space-8);
     overflow: auto;
     background: color-mix(in srgb, var(--bg-000) 70%, black);
     color: var(--ink);
@@ -130,17 +130,17 @@
   }
   .dp :global(.hc-scene) { min-height: 76px; font-size: 19px; }
 
-  .dp-top { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
-  .dp-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
-  .dp-tab { height: 48px; padding: 0 22px; border: 0; border-radius: 24px; background: none; color: var(--ink-muted); font: inherit; font-size: 17px; font-weight: 500; cursor: pointer; }
+  .dp-top { display: flex; align-items: center; justify-content: space-between; gap: var(--space-6); }
+  .dp-tabs { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .dp-tab { height: 48px; padding: 0 var(--space-6); border: 0; border-radius: 24px; background: none; color: var(--ink-muted); font: inherit; font-size: 17px; font-weight: 500; cursor: pointer; }
   .dp-tab.is-on { background: var(--bg-000); color: var(--ink); }
   .dp-tab:focus-visible, .dp-ghost:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
-  .dp-right { display: flex; align-items: center; gap: 8px; }
-  .dp-energy { display: inline-flex; align-items: center; gap: 8px; margin-right: 12px; font-size: 18px; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+  .dp-right { display: flex; align-items: center; gap: var(--space-2); }
+  .dp-energy { display: inline-flex; align-items: center; gap: var(--space-2); margin-right: var(--space-3); font-size: 18px; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
   .dp-ghost { display: grid; place-items: center; width: 52px; height: 52px; border: 0; border-radius: 26px; background: none; color: var(--ink-muted); cursor: pointer; }
   .dp-ghost:active { background: var(--bg-100); }
 
-  .dp-idle { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; border: 0; background: black; color: color-mix(in srgb, var(--ink) 55%, black); font: inherit; cursor: pointer; }
+  .dp-idle { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-3); border: 0; background: black; color: color-mix(in srgb, var(--ink) 55%, black); font: inherit; cursor: pointer; }
   .dp-idle-time { font-size: 160px; font-weight: 200; letter-spacing: -0.05em; font-variant-numeric: tabular-nums; }
   .dp-idle-sub { font-size: 22px; }
 </style>

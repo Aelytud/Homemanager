@@ -122,9 +122,9 @@
 </article>
 
 <style>
-  .ac { display: flex; align-items: center; gap: 16px; padding: 4px 16px 4px 4px; border-radius: 14px; background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line); transition: background-color 160ms ease, opacity 200ms ease; }
+  .ac { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-1) var(--space-4) var(--space-1) var(--space-1); border-radius: 14px; background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line); transition: background-color 160ms ease, opacity 200ms ease; }
   .ac:hover { background: color-mix(in srgb, var(--ink) 3%, var(--bg-100)); }
-  .ac-main { display: flex; align-items: flex-start; gap: 14px; flex: 1; min-width: 0; padding: 14px 0 14px 14px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .ac-main { display: flex; align-items: flex-start; gap: var(--space-4); flex: 1; min-width: 0; padding: var(--space-4) 0 var(--space-4) var(--space-4); border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
   .ac-main:disabled { cursor: default; }
   .ac-main:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; border-radius: 12px; }
   .ac-ic { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 10px; background: color-mix(in srgb, var(--accent) 16%, var(--bg-200)); color: var(--accent); transition: background-color 200ms ease, color 200ms ease; }
@@ -134,11 +134,11 @@
   .ac-rule { font-size: 14px; line-height: 20px; color: var(--ink); text-wrap: pretty; }
   .ac-rule em { font-style: normal; color: var(--ink-muted); }
   .ac.is-off .ac-rule { color: var(--ink-muted); }
-  .ac-last { margin-top: 4px; font-size: 13px; line-height: 18px; color: var(--ink-muted); }
+  .ac-last { margin-top: var(--space-1); font-size: 13px; line-height: 18px; color: var(--ink-muted); }
   .ac-last.is-bad { color: var(--danger); }
 
-  .ac-side { display: flex; align-items: center; gap: 12px; flex: none; }
-  .ac-run { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border: 0; border-radius: var(--radius-md); background: var(--bg-200); color: var(--ink); font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; transition: background-color 140ms ease, color 140ms ease, scale 100ms ease; }
+  .ac-side { display: flex; align-items: center; gap: var(--space-3); flex: none; }
+  .ac-run { display: inline-flex; align-items: center; gap: var(--space-2); height: 32px; padding: 0 var(--space-3); border: 0; border-radius: var(--radius-md); background: var(--bg-200); color: var(--ink); font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; transition: background-color 140ms ease, color 140ms ease, scale 100ms ease; }
   .ac-run:hover:not(:disabled) { background: var(--bg-300); }
   .ac-run:active:not(:disabled) { scale: 0.96; }
   .ac-run:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -151,8 +151,8 @@
   .ac-more:hover { background: var(--bg-200); color: var(--ink); }
 
   @media (max-width: 720px) {
-    .ac { flex-direction: column; align-items: stretch; padding: 4px 4px 12px; }
-    .ac-side { padding-left: 64px; }
+    .ac { flex-direction: column; align-items: stretch; padding: var(--space-1) var(--space-1) var(--space-3); }
+    .ac-side { padding-left: calc(var(--space-8) * 2); }
   }
   @media (prefers-reduced-motion: reduce) { .ac-spin { animation-duration: 2s; } .ac-pop { animation: none; } }
 </style>

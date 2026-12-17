@@ -1,5 +1,4 @@
 import type {
-  KpiItem,
   LogLine,
   MetricItem,
   SemanticColor,
@@ -195,7 +194,6 @@ export interface OverviewResponse {
     scenes: number;
     storage: string;
   };
-  kpis?: KpiItem[];
   telemetry: {
     labels: string[];
     currentW: number[];

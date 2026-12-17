@@ -8,11 +8,14 @@
     ConfirmDialog,
     DashboardGrid,
     Dialog,
+    Drawer,
     Icon,
     Steps,
     Input,
     PageHeader,
+    PageLayout,
     Select,
+    Tabs,
     errorMessage,
     pushToast,
     type IconName,
@@ -336,75 +339,86 @@
   );
 </script>
 
-<div class="u-main-col">
-  <PageHeader title={`${greeting}${name ? `, ${name}` : ''}`}>
-    {#snippet actions()}
-      {#if canEdit}
-        {#if editing}
-          {#if tab !== 'home'}
-            <Button variant="ghost" onclick={() => { renameValue = serverDash?.title ?? ''; renameOpen = true; }}>Rename tab</Button>
-            <Button variant="ghost" onclick={() => (deleteOpen = true)}>Delete tab</Button>
-          {/if}
-          <Button variant="ghost" onclick={() => void reset()}>{tab === 'home' ? 'Reset to default' : 'Empty tab'}</Button>
-          <Button variant="ghost" onclick={cancelEdit}>Cancel</Button>
-          <Button variant="secondary" icon="plus" onclick={() => (addOpen = true)}>Add card</Button>
-          <Button variant="primary" loading={saving} onclick={() => void finishEdit()}>Done</Button>
-        {:else}
-          <Button variant="ghost" icon="monitor" href={`/display?tab=${encodeURIComponent(tab)}`}>Show on display</Button>
-          <Button variant="secondary" icon="pencil" onclick={startEdit}>Edit dashboard</Button>
-        {/if}
-      {/if}
-    {/snippet}
-  </PageHeader>
-
-  <div class="home-body">
-    <nav class="home-tabs" aria-label="Dashboards">
-      {#each tabs as t (t.dashboardId)}
-        <button type="button" class="home-tab" class:is-on={t.dashboardId === tab} aria-current={t.dashboardId === tab ? 'page' : undefined} disabled={editing && t.dashboardId !== tab} onclick={() => openTab(t.dashboardId)}>{t.title}</button>
-      {/each}
-      {#if canEdit && !editing}
-        <button type="button" class="home-tab is-add" onclick={() => (newTabOpen = true)}><Icon name="plus" size={14} />New tab</button>
-      {/if}
-    </nav>
-
-    {#if showGuide}
-      <SetupGuide onhide={hideGuide} />
-    {/if}
-
-    <nav class="home-chips" aria-label="At a glance">
-      {#each chips as c (c.text)}
-        <a class="home-chip" class:is-warn={c.warn} href={c.href}>{c.text}</a>
-      {/each}
-    </nav>
-
-    {#if editing}
-      <p class="home-hint">Drag cards to move them, drag the corner to resize. With the keyboard: Tab to a card, arrows move, Shift + arrows resize, Delete removes.</p>
-    {/if}
-
-    <DashboardGrid
-      bind:items={cards}
-      {editing}
-      columns={12}
-      rowHeight={56}
-      name={(c) => c.title}
-      onchange={() => (dirty = true)}
-      onremove={(c) => pushToast({ title: `${c.title} removed` })}
+<PageLayout>
+  {#snippet header()}
+    <PageHeader
+      breadcrumbs={[{ label: 'Home' }]}
+      title={`${greeting}${name ? `, ${name}` : ''}`}
     >
-      {#snippet item(card, s)}
-        <HomeCard {card} h={s.h} />
+      {#snippet actions()}
+        {#if canEdit}
+          {#if editing}
+            {#if tab !== 'home'}
+              <Button variant="ghost" onclick={() => { renameValue = serverDash?.title ?? ''; renameOpen = true; }}>Rename tab</Button>
+              <Button variant="ghost" onclick={() => (deleteOpen = true)}>Delete tab</Button>
+            {/if}
+            <Button variant="ghost" onclick={() => void reset()}>{tab === 'home' ? 'Reset to default' : 'Empty tab'}</Button>
+            <Button variant="ghost" onclick={cancelEdit}>Cancel</Button>
+            <Button variant="secondary" icon="plus" onclick={() => (addOpen = true)}>Add card</Button>
+            <Button variant="primary" loading={saving} onclick={() => void finishEdit()}>Done</Button>
+          {:else}
+            <Button variant="ghost" icon="monitor" href={`/display?tab=${encodeURIComponent(tab)}`}>Show on display</Button>
+            <Button variant="secondary" icon="pencil" onclick={startEdit}>Edit dashboard</Button>
+          {/if}
+        {/if}
       {/snippet}
-    </DashboardGrid>
+    </PageHeader>
+  {/snippet}
 
-    {#if cards.length === 0 && serverDash}
-      <div class="home-empty">
-        <p><strong>{serverDash.title} is empty.</strong> Put rooms, scenes, a clock or single devices on it.</p>
-        {#if canEdit}<Button variant="primary" icon="plus" onclick={() => { if (!editing) startEdit(); addOpen = true; }}>Add a card</Button>{/if}
-      </div>
+  <div class="home-tabbar">
+    <Tabs
+      items={tabs.map((t) => ({ value: t.dashboardId, label: t.title }))}
+      value={tab}
+      onchange={(v) => openTab(v)}
+    />
+    {#if canEdit && !editing}
+      <Button size="sm" variant="ghost" icon="plus" onclick={() => (newTabOpen = true)}>New tab</Button>
     {/if}
   </div>
-</div>
 
-<Dialog bind:open={addOpen} title={pick ? `Add ${pick.label.toLowerCase()}` : 'Add a card'} description={pick ? pick.description : 'Each card shows your own data. Pick one to set it up.'} maxWidth={pick ? '880px' : '1040px'} onclose={() => (pick = null)}>
+  {#if showGuide}
+    <SetupGuide onhide={hideGuide} />
+  {/if}
+
+  <nav class="home-chips" aria-label="At a glance">
+    {#each chips as c (c.text)}
+      <a class="home-chip" class:is-warn={c.warn} href={c.href}>{c.text}</a>
+    {/each}
+  </nav>
+
+  {#if editing}
+    <p class="home-hint">Drag cards to move them, drag the corner to resize. With the keyboard: Tab to a card, arrows move, Shift + arrows resize, Delete removes.</p>
+  {/if}
+
+  <DashboardGrid
+    bind:items={cards}
+    {editing}
+    columns={12}
+    rowHeight={56}
+    name={(c) => c.title}
+    onchange={() => (dirty = true)}
+    onremove={(c) => pushToast({ title: `${c.title} removed` })}
+  >
+    {#snippet item(card, s)}
+      <HomeCard {card} h={s.h} />
+    {/snippet}
+  </DashboardGrid>
+
+  {#if cards.length === 0 && serverDash}
+    <div class="home-empty">
+      <p><strong>{serverDash.title} is empty.</strong> Put rooms, scenes, a clock or single devices on it.</p>
+      {#if canEdit}<Button variant="primary" icon="plus" onclick={() => { if (!editing) startEdit(); addOpen = true; }}>Add a card</Button>{/if}
+    </div>
+  {/if}
+</PageLayout>
+
+<Drawer
+  bind:open={addOpen}
+  size="xl"
+  title={pick ? `Add ${pick.label.toLowerCase()}` : 'Add a card'}
+  description={pick ? pick.description : 'Each card shows your own data. Pick one to set it up.'}
+  onclose={() => (pick = null)}
+>
   <div class="add-steps"><Steps numbered items={[{ label: 'Choose a card' }, { label: 'Set it up' }]} current={pick ? 1 : 0} onselect={() => (pick = null)} /></div>
   {#if !pick}
     <ul class="add-grid">
@@ -445,7 +459,7 @@
       <Button variant="ghost" onclick={() => (addOpen = false)}>Close</Button>
     {/if}
   {/snippet}
-</Dialog>
+</Drawer>
 
 <Dialog bind:open={newTabOpen} title="New tab" description="A tab is its own dashboard, for example one per floor or one for the hallway tablet." maxWidth="440px">
   <form id="new-tab" onsubmit={(e) => { e.preventDefault(); void addTab(); }}>
@@ -478,37 +492,30 @@
 />
 
 <style>
-  .home-body { display: flex; flex-direction: column; gap: var(--space-4); padding: 0 var(--s-gutter, 32px) var(--space-8); }
+  .home-tabbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
   /* At a glance: a line of plain links, warnings in colour; no capsules. */
-  .home-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 0; font-size: 14px; line-height: 22px; }
+  .home-chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) 0; font-size: 14px; line-height: 22px; }
   .home-chip { color: var(--ink-muted); text-decoration: none; font-variant-numeric: tabular-nums; }
-  .home-chip + .home-chip::before { content: "·"; margin: 0 10px; color: var(--ink-subtle); }
+  .home-chip + .home-chip::before { content: "·"; margin: 0 var(--space-3); color: var(--ink-subtle); }
   .home-chip:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
   .home-chip.is-warn { color: var(--warning); }
-  .home-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
-  .home-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
-  .home-tab { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 16px; border: 0; border-radius: 18px; background: none; color: var(--ink-muted); font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; transition: background-color 120ms ease, color 120ms ease; }
-  .home-tab:hover:not(:disabled) { background: var(--bg-100); color: var(--ink); }
-  .home-tab.is-on { background: var(--ink); color: var(--bg-000); }
-  .home-tab.is-add { color: var(--ink-subtle); }
-  .home-tab:disabled { opacity: 0.4; cursor: default; }
-  .home-tab:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-  .home-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; padding: 40px; border-radius: 20px; background: var(--bg-100); }
+  .home-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--radius-sm); }
+  .home-empty { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-4); padding: var(--space-8); border-radius: var(--radius-lg); background: var(--bg-100); }
   .home-empty p { margin: 0; color: var(--ink-muted); }
   .home-empty strong { color: var(--ink); }
   .home-hint { margin: 0; color: var(--ink-muted); font-size: 13px; }
   .add-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: var(--space-3); }
   .add-steps { margin-bottom: var(--space-4); }
   .add-back { margin-right: auto; }
-  .add-tile { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 8px 8px 12px; border: 0; border-radius: var(--radius-lg); background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: background-color 120ms ease; }
+  .add-tile { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: var(--space-2) var(--space-2) var(--space-3); border: 0; border-radius: var(--radius-lg); background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: background-color 120ms ease; }
   .add-tile:hover { background: var(--bg-200); }
   .add-tile:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
   .add-stage { display: grid; place-items: center; height: 170px; margin-bottom: var(--space-2); border-radius: var(--radius-md); background-color: var(--bg-000); background-image: radial-gradient(circle, var(--line-strong) 1px, transparent 1.2px); background-size: 12px 12px; box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; }
-  .add-name { padding: 0 4px; font-size: 14px; font-weight: 500; }
-  .add-desc { padding: 0 4px; font-size: 13px; color: var(--ink-muted); }
-  .add-edit { display: grid; grid-template-columns: minmax(0, 1fr) 460px; gap: var(--space-6); align-items: start; }
+  .add-name { padding: 0 var(--space-1); font-size: 14px; font-weight: 500; }
+  .add-desc { padding: 0 var(--space-1); font-size: 13px; color: var(--ink-muted); }
+  .add-edit { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-6); align-items: start; }
   .add-form { display: flex; flex-direction: column; gap: var(--space-4); }
-  .add-note { margin: -4px 0 0; font-size: 13px; color: var(--ink-muted); }
+  .add-note { margin: 0; font-size: 13px; color: var(--ink-muted); }
   .add-live { display: flex; flex-direction: column; align-items: center; gap: var(--space-3); padding: var(--space-4) var(--space-4) var(--space-6); border-radius: var(--radius-md); background-color: var(--bg-000); background-image: radial-gradient(circle, var(--line-strong) 1px, transparent 1.2px); background-size: 12px 12px; box-shadow: inset 0 0 0 1px var(--line); }
   .add-live-label { align-self: flex-start; font-size: 12px; color: var(--ink-muted); }
   @media (max-width: 860px) { .add-edit { grid-template-columns: 1fr; } }
