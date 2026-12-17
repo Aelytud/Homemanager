@@ -4,7 +4,7 @@
     EmptyState,
     KronosShell,
     ToastViewport,
-    installKeyNav,
+    keyboardActions, installKeyNav,
     kronosApps,
     pageTransition,
     pushToast,
@@ -262,8 +262,12 @@
     }
   ]);
 
-  // Arrows move, Enter presses; on the wall display also W A S D, E presses and Q goes back.
-  $effect(() => installKeyNav({ wasd: () => location.pathname.startsWith('/display'), onQuit: () => { const p = location.pathname; if (p.startsWith('/display')) void goto('/'); else if (p !== '/') history.back(); } }));
+  $effect(() => keyboardActions([
+    ['F', 'Search topology'],
+    ['Y', 'Filter issues'],
+    ['X', 'Review device deletion']
+  ]));
+  $effect(() => installKeyNav({ wasd: true, when: () => !document.activeElement?.closest('iframe, [data-nav=off], .xterm, .cm-editor'), onQuit: () => { const p = location.pathname; if (p.startsWith('/display')) void goto('/'); else if (p !== '/') history.back(); } }));
 
   // Pages rise in softly instead of popping (kit motion helper).
   onNavigate(pageTransition);

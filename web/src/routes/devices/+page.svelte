@@ -395,7 +395,7 @@
             <Select label="Device room" options={areaOptions} bind:value={editDeviceArea} />
             <div class="dv-meta-actions">
               <Button type="submit" size="sm" variant="secondary" loading={savingDevice}>Save device</Button>
-              <Button type="button" size="sm" variant="ghost" onclick={() => (deleteDeviceOpen = true)}>Delete device</Button>
+              <Button type="button" size="sm" variant="ghost" aria-keyshortcuts="X" title="Delete device (X)" onclick={() => (deleteDeviceOpen = true)}>Delete device</Button>
             </div>
           </form>
         {/if}
