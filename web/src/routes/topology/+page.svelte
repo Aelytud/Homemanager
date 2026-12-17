@@ -23,6 +23,13 @@
   let selected = $state('');
   const weak = (d: DeviceItem) => typeof d.lqi === 'number' && d.lqi < 80;
   const problem = (d: DeviceItem) => d.status !== 'online' || weak(d) || (d.batteryPct ?? 100) <= 20;
+  let folded = $state<string[]>([]);
+  const health = $derived([
+    { label: 'Online devices', count: devices.filter(d => d.status === 'online').length, tone: 'success' },
+    { label: 'Offline devices', count: devices.filter(d => d.status === 'offline').length, tone: 'danger' },
+    { label: 'Weak signal', count: devices.filter(weak).length, tone: 'warning' },
+    { label: 'Low battery', count: devices.filter(d => (d.batteryPct ?? 100) <= 20).length, tone: 'warning' }
+  ]);
   const lanes = $derived.by(() => {
     const term = query.trim().toLowerCase();
     const groups = new Map<string, DeviceItem[]>(bridges.map(b => [b.id, []]));
@@ -68,6 +75,13 @@
 <div class="u-main-col tp">
   <PageHeader breadcrumbs={[{ label: 'Home & Control' }]} title="Topology" description="Connections, signal quality and battery levels" />
   <div class="u-main-body tp-body">
+    <div class="health" role="group" aria-label="Device health">
+      {#each health as metric}
+        <div data-tone={metric.count ? metric.tone : ''}>
+          <span>{metric.label}</span><strong>{metric.count}</strong>
+        </div>
+      {/each}
+    </div>
     <div class="tools">
       <button type="button" class="root" aria-pressed={selected === 'hub'} onclick={() => selected = 'hub'}>
         <Icon name="home" size={16} /> Homemanager
@@ -79,7 +93,10 @@
     <div class="tp-layout">
       <div class="tree">
         {#each lanes as { b, rows, total } (b?.id ?? '')}
+          {@const id = b?.id ?? ''}
+          {@const closed = folded.includes(id) && !query && !issues}
           <section>
+            <div class="lane-head">
             {#if b}
               <button type="button" class="branch" aria-pressed={selected === 'b-' + b.id} onclick={() => selected = 'b-' + b.id}>
                 <Icon name="router" size={16} /><strong>{b.name}</strong>
@@ -89,18 +106,37 @@
             {:else}
               <h2>Unassigned devices</h2>
             {/if}
+            {#if total && !query && !issues}
+              <button class="fold" type="button" aria-label={(closed ? 'Expand ' : 'Collapse ') + (b?.name ?? 'unassigned devices')} aria-expanded={!closed}
+                onclick={() => folded = closed ? folded.filter(k => k !== id) : [...folded, id]}>
+                <Icon name="chevron-right" size={16} />
+              </button>
+            {/if}
+            </div>
+            {#if !closed}
             {#each rows as d (d.id)}
               <button type="button" class="device" aria-pressed={selected === 'd-' + d.id} onclick={() => selected = 'd-' + d.id}>
                 <strong>{shortName(d)}<small>{areaName(d.areaId)}</small></strong>
-                <span aria-label={lqiWord(d.lqi)} class:warn={weak(d)}>{typeof d.lqi === 'number' ? 'LQI ' + d.lqi : '—'}</span>
-                <span title="Battery" class:warn={(d.batteryPct ?? 100) <= 20}>{typeof d.batteryPct === 'number' ? d.batteryPct + '%' : '—'}</span>
+                <span class="meter" title={lqiWord(d.lqi)} class:warn={weak(d)}>
+                  {#if typeof d.lqi === 'number'}
+                    <i class="signal" aria-hidden="true">{#each [1, 80, 150, 210] as level, i}<i class:lit={d.lqi >= level} style:height={(i+1)*3+'px'}></i>{/each}</i>
+                    LQI {d.lqi}
+                  {:else}Unknown{/if}
+                </span>
+                <span class="meter" title="Battery" class:warn={(d.batteryPct ?? 100) <= 20}>
+                  {#if typeof d.batteryPct === 'number'}
+                    <i class="battery" aria-hidden="true"><i style:width={Math.max(0, Math.min(100, d.batteryPct))+'%'}></i></i>{d.batteryPct}%
+                  {:else}&mdash;{/if}
+                </span>
                 <Status tone={TONE[d.status]}>{WORD[d.status]}</Status>
               </button>
             {:else}
               <p>No devices connected</p>
             {/each}
+            {/if}
           </section>
         {:else}
+          {#if query || issues}<button type="button" class="reset" onclick={() => { query = ''; issues = false; }}>Clear filters</button>{/if}
           <p>{bridges.length || devices.length ? 'No matching connections' : 'No bridges or devices connected'}</p>
         {/each}
       </div>
@@ -129,6 +165,7 @@
         {:else}
           {@const d = sel.d}
           <h2>{shortName(d)}</h2>
+          <p class="path">Homemanager &rsaquo; {bridges.find(b => b.id === d.bridgeId)?.name ?? 'Unassigned'} &rsaquo; {d.protocol}</p>
           <p class="tp-sub">{d.manufacturer} {d.model} · {areaName(d.areaId)}</p>
           <dl>
             <dt>State</dt><dd><Status tone={TONE[d.status]}>{WORD[d.status]}</Status></dd>
@@ -148,7 +185,7 @@
 <style>
   .tp-body { container-type: inline-size; color: var(--ink); }
   .tools, .tp-layout, .branch, .root { display: flex; gap: 10px; align-items: center; }
-  .tools { flex-wrap: wrap; margin-bottom: 20px; }
+  .tools { flex-wrap: wrap; }
   .tools, span, small, p { color: var(--ink-muted); font-size: 13px; }
   input, button { font: inherit; color: var(--ink); background: transparent; border: 0; border-radius: var(--radius-md); padding: 9px 14px; transition: background-color var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out); }
   .tools input { height: var(--control-md, 34px); padding: 0 12px; margin-left: auto; max-width: 100%; background: var(--bg-000); box-shadow: inset 0 0 0 1px var(--line-strong); }
@@ -161,11 +198,11 @@
   .tp-layout { align-items: flex-start; gap: 24px; }
   .tree { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px; border-left: 1px solid var(--line-strong); margin-left: 14px; padding-left: 20px; }
   section { position: relative; }
-  section::before, .device::before { content: ''; position: absolute; top: 22px; left: -20px; width: 20px; border-top: 1px solid var(--line-strong); }
-  .branch { background: var(--bg-100); width: 100%; min-height: 44px; padding: 10px 14px; box-shadow: inset 0 0 0 1px var(--line); flex-wrap: wrap; }
+  section::before, .device::before { content: ''; position: absolute; top: 27px; left: -20px; width: 20px; border-top: 1px solid var(--line-strong); }
+  .branch { flex: 1; flex-wrap: wrap; min-width: 0; min-height: 44px; padding: 10px 14px; }
   .branch span { margin-right: auto; }
   strong, h2 { font-weight: 550; font-size: 14px; overflow-wrap: anywhere; }
-  .device { display: grid; align-items: center; gap: 12px; grid-template-columns: minmax(0,1fr) 80px 58px 90px; position: relative; width: calc(100% - 28px); margin-left: 28px; margin-top: 2px; padding: 10px 14px; border-radius: var(--radius-sm); border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+  .device { display: grid; align-items: center; gap: 12px; grid-template-columns: minmax(0,1fr) 92px 74px 90px; position: relative; width: calc(100% - 28px); margin-left: 28px; margin-top: 2px; padding: 10px 14px; border-radius: var(--radius-sm); border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
   .device:last-child { border-bottom-color: transparent; }
   .device::before { top: -2px; left: -28px; width: 28px; height: calc(100% + 2px); border: 0; border-left: 1px solid var(--line-strong); background: linear-gradient(var(--line-strong),var(--line-strong)) left center / 18px 1px no-repeat; }
   .device:last-child::before { height: 50%; background-position: left bottom; }
@@ -184,17 +221,53 @@
   .tp-link:hover :global(svg) { translate: 2px 0; }
   .tp-link :global(svg) { transition: translate 140ms ease; }
 
-  @container (max-width: 830px) {
+  .health { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--line); background: var(--bg-100); border-radius: var(--radius-lg); overflow: hidden; }
+  .health div { display: grid; padding: 16px 20px; gap: 6px; border-inline-start: 1px solid var(--line); }
+  .health div:first-child { border-inline-start: none; }
+  .health strong { font-size: 26px; font-weight: 550; letter-spacing: -0.035em; font-variant-numeric: tabular-nums; }
+  [data-tone=success] strong { color: var(--success); }
+  [data-tone=warning] strong { color: var(--warning); }
+  [data-tone=danger] strong { color: var(--danger); }
+  .lane-head { display: flex; align-items: center; gap: 4px; padding: 4px; border-radius: var(--radius-md); background: var(--bg-100); border: 1px solid var(--line); }
+  .lane-head h2 { flex: 1; padding-left: 10px; font-size: 14px; }
+  .branch strong { flex: 1; min-width: 88px; }
+  .fold { display: grid; place-items: center; padding: 9px; }
+  .fold[aria-expanded=true] :global(svg) { transform: rotate(90deg); }
+  .meter { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; white-space: nowrap; }
+  .signal { display: flex; align-items: end; gap: 2px; }
+  .signal i { width: 3px; border-radius: 1px; background: var(--line-strong); }
+  .signal .lit { background: currentColor; }
+  .battery { width: 17px; height: 10px; border: 1px solid currentColor; border-radius: 3px; padding: 1px; position: relative; }
+  .battery i { display: block; height: 100%; background: currentColor; }
+  .battery::after { content: ''; position: absolute; right: -3px; top: 2px; width: 2px; height: 4px; background: currentColor; }
+  .path { font-size: 12px; overflow-wrap: anywhere; }
+  .tp-card dd.is-mono { white-space: normal; overflow-wrap: anywhere; user-select: all; }
+  .reset { align-self: start; background: var(--bg-100); }
+  .device[aria-pressed=true], .branch[aria-pressed=true] { background: color-mix(in srgb, var(--focus) 9%, var(--bg-100)); box-shadow: inset 0 0 0 1px var(--focus); }
+  @container (max-width: 930px) {
     .tp-layout { flex-direction: column; align-items: stretch; }
     .tp-card { order: -1; position: sticky; top: 0; width: auto; max-height: 45dvh; overflow: auto; }
   }
-  @container (max-width: 530px) {
+  @container (max-width: 600px) {
+    .health { grid-template-columns: repeat(2, 1fr); }
+    .health div { padding: 12px; }
+    .health div:nth-child(odd) { border-inline-start: none; }
+    .health div:nth-child(n+3) { border-top: 1px solid var(--line); }
+    .health strong { font-size: 21px; }
+    section::before { left: -12px; width: 12px; }
     .tree { margin-left: 0; padding-left: 12px; }
     .device { gap: 5px 10px; width: calc(100% - 16px); margin-left: 16px; }
     .device::before { left: -16px; width: 16px; background-size: 12px 1px; }
     .device strong { grid-column: 1 / -1; }
-    .device span { grid-row: 2; }
-    .device { grid-template-columns: minmax(0,1fr) auto auto; }
+    .device .meter { grid-row: 2; }
+    .device { grid-template-columns: 1fr auto auto; padding-inline: 8px; }
     .tools input { margin: 0; width: 100%; }
+  }
+  @container (max-width: 340px) {
+    .device { grid-template-columns: 1fr auto; }
+    .device .meter { grid-row: auto; }
+    .device .meter + .meter { grid-column: 1; }
+    .device > :global(:last-child) { grid-column: 2; grid-row: 2 / span 2; }
+    .tp-card { padding: 14px; }
   }
 </style>
