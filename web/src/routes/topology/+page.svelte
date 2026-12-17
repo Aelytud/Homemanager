@@ -66,22 +66,22 @@
 <svelte:window onkeydown={key} />
 
 <div class="u-main-col tp">
-  <PageHeader title="Topology" description="Connections, signal quality and battery levels" />
-  <div class="tp-body">
+  <PageHeader breadcrumbs={[{ label: 'Home & Control' }]} title="Topology" description="Connections, signal quality and battery levels" />
+  <div class="u-main-body tp-body">
     <div class="tools">
-      <button class="root" aria-pressed={selected === 'hub'} onclick={() => selected = 'hub'}>
+      <button type="button" class="root" aria-pressed={selected === 'hub'} onclick={() => selected = 'hub'}>
         <Icon name="home" size={16} /> Homemanager
       </button>
-      <span>{bridges.length} bridges &middot; {devices.length} devices</span>
+      <span class="tp-count">{bridges.length} {bridges.length === 1 ? 'bridge' : 'bridges'} &middot; {devices.length} {devices.length === 1 ? 'device' : 'devices'}</span>
       <input aria-keyshortcuts="F" type="search" placeholder="Device, room or bridge" aria-label="Filter topology" bind:value={query} />
-      <button aria-keyshortcuts="Y" aria-pressed={issues} onclick={() => issues = !issues}>Issues only</button>
+      <button type="button" aria-keyshortcuts="Y" aria-pressed={issues} onclick={() => issues = !issues}>Issues only</button>
     </div>
     <div class="tp-layout">
       <div class="tree">
         {#each lanes as { b, rows, total } (b?.id ?? '')}
           <section>
             {#if b}
-              <button class="branch" aria-pressed={selected === 'b-' + b.id} onclick={() => selected = 'b-' + b.id}>
+              <button type="button" class="branch" aria-pressed={selected === 'b-' + b.id} onclick={() => selected = 'b-' + b.id}>
                 <Icon name="router" size={16} /><strong>{b.name}</strong>
                 <span>{b.protocol} &middot; {rows.length}/{total}</span>
                 <Status tone={TONE[b.status]}>{WORD[b.status]}</Status>
@@ -90,7 +90,7 @@
               <h2>Unassigned devices</h2>
             {/if}
             {#each rows as d (d.id)}
-              <button class="device" aria-pressed={selected === 'd-' + d.id} onclick={() => selected = 'd-' + d.id}>
+              <button type="button" class="device" aria-pressed={selected === 'd-' + d.id} onclick={() => selected = 'd-' + d.id}>
                 <strong>{shortName(d)}<small>{areaName(d.areaId)}</small></strong>
                 <span aria-label={lqiWord(d.lqi)} class:warn={weak(d)}>{typeof d.lqi === 'number' ? 'LQI ' + d.lqi : '—'}</span>
                 <span title="Battery" class:warn={(d.batteryPct ?? 100) <= 20}>{typeof d.batteryPct === 'number' ? d.batteryPct + '%' : '—'}</span>
@@ -147,35 +147,38 @@
 
 <style>
   .tp-body { container-type: inline-size; color: var(--ink); }
-  .tools, .tp-layout, .branch, .root { display: flex; gap: 12px; align-items: center; }
-  .tools { flex-wrap: wrap; margin-bottom: 18px; }
+  .tools, .tp-layout, .branch, .root { display: flex; gap: 10px; align-items: center; }
+  .tools { flex-wrap: wrap; margin-bottom: 20px; }
   .tools, span, small, p { color: var(--ink-muted); font-size: 13px; }
-  input, button { font: inherit; color: var(--ink); background: transparent; border: 0; border-radius: 6px; padding: 9px 12px; }
-  input, .tools button { box-shadow: inset 0 0 0 1px var(--line-strong); }
-  input { margin-left: auto; max-width: 100%; }
+  input, button { font: inherit; color: var(--ink); background: transparent; border: 0; border-radius: var(--radius-md); padding: 9px 14px; transition: background-color var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out); }
+  .tools input { height: var(--control-md, 34px); padding: 0 12px; margin-left: auto; max-width: 100%; background: var(--bg-000); box-shadow: inset 0 0 0 1px var(--line-strong); }
+  .tools button { height: var(--control-md, 34px); padding: 0 12px; background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line); }
+  .tp-count { padding: 0 4px; }
   button { cursor: pointer; text-align: left; }
   button:hover { background: var(--bg-200); }
-  button[aria-pressed=true] { background: color-mix(in srgb, var(--accent) 10%, var(--bg-100)); box-shadow: inset 3px 0 var(--accent); }
+  button[aria-pressed=true] { background: var(--bg-200); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line-strong); }
+  .tools button[aria-pressed=true] { font-weight: 500; }
   .tp-layout { align-items: flex-start; gap: 24px; }
-  .tree { flex: 1; min-width: 0; border-left: 1px solid var(--line-strong); margin-left: 12px; padding-left: 20px; }
-  section { position: relative; margin-bottom: 20px; }
+  .tree { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px; border-left: 1px solid var(--line-strong); margin-left: 14px; padding-left: 20px; }
+  section { position: relative; }
   section::before, .device::before { content: ''; position: absolute; top: 22px; left: -20px; width: 20px; border-top: 1px solid var(--line-strong); }
-  .branch { background: var(--bg-100); width: 100%; min-height: 44px; flex-wrap: wrap; }
+  .branch { background: var(--bg-100); width: 100%; min-height: 44px; padding: 10px 14px; box-shadow: inset 0 0 0 1px var(--line); flex-wrap: wrap; }
   .branch span { margin-right: auto; }
   strong, h2 { font-weight: 550; font-size: 14px; overflow-wrap: anywhere; }
-  .device { display: grid; align-items: center; grid-template-columns: minmax(0,1fr) 80px 58px 90px; position: relative; width: calc(100% - 32px); margin-left: 32px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
-  .device::before { top: 0; height: 100%; border: 0; border-left: 1px solid var(--line-strong); background: linear-gradient(var(--line-strong),var(--line-strong)) left center / 16px 1px no-repeat; }
+  .device { display: grid; align-items: center; gap: 12px; grid-template-columns: minmax(0,1fr) 80px 58px 90px; position: relative; width: calc(100% - 28px); margin-left: 28px; margin-top: 2px; padding: 10px 14px; border-radius: var(--radius-sm); border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+  .device:last-child { border-bottom-color: transparent; }
+  .device::before { top: -2px; left: -28px; width: 28px; height: calc(100% + 2px); border: 0; border-left: 1px solid var(--line-strong); background: linear-gradient(var(--line-strong),var(--line-strong)) left center / 18px 1px no-repeat; }
   .device:last-child::before { height: 50%; background-position: left bottom; }
-  small { display: block; margin-top: 3px; font-weight: 400; }
+  small { display: block; margin-top: 2px; font-weight: 400; }
   .warn { color: var(--warning); }
-  .tp-card { position: sticky; top: 16px; z-index: 5; flex: none; width: 280px; padding: 16px; border-radius: 12px; background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line-strong), 0 12px 32px rgb(0 0 0 / 0.35); }
-  .tp-card h2 { margin: 0 28px 2px 0; font-size: 16px; font-weight: 600; }
-  .tp-sub { margin: 0 0 12px; font-size: 13px; color: var(--ink-muted); }
-  .tp-card dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin: 0 0 12px; font-size: 13px; }
+  .tp-card { position: sticky; top: 16px; z-index: 5; flex: none; width: 300px; padding: 20px; border-radius: var(--radius-lg); background: var(--bg-100); box-shadow: inset 0 0 0 1px var(--line-strong), 0 12px 32px rgb(0 0 0 / 0.25); }
+  .tp-card h2 { margin: 0 32px 4px 0; font-size: 16px; font-weight: 600; }
+  .tp-sub { margin: 0 0 16px; font-size: 13px; color: var(--ink-muted); }
+  .tp-card dl { display: grid; grid-template-columns: auto 1fr; gap: 10px 16px; margin: 0 0 16px; font-size: 13px; }
   .tp-card dt { color: var(--ink-muted); }
   .tp-card dd { margin: 0; text-align: right; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tp-card .is-mono { font-family: var(--font-mono); font-size: 12px; }
-  .tp-x { position: absolute; top: 10px; right: 10px; display: grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 6px; background: none; color: var(--ink-muted); cursor: pointer; }
+  .tp-x { position: absolute; top: 12px; right: 12px; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--ink-muted); cursor: pointer; }
   .tp-x:hover { background: var(--bg-200); color: var(--ink); }
   .tp-link { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink); text-decoration: none; }
   .tp-link:hover :global(svg) { translate: 2px 0; }
@@ -187,10 +190,11 @@
   }
   @container (max-width: 530px) {
     .tree { margin-left: 0; padding-left: 12px; }
-    .device { gap: 5px 10px; }
+    .device { gap: 5px 10px; width: calc(100% - 16px); margin-left: 16px; }
+    .device::before { left: -16px; width: 16px; background-size: 12px 1px; }
     .device strong { grid-column: 1 / -1; }
     .device span { grid-row: 2; }
     .device { grid-template-columns: minmax(0,1fr) auto auto; }
-    input { margin: 0; width: 100%; }
+    .tools input { margin: 0; width: 100%; }
   }
 </style>
