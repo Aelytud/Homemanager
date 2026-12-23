@@ -54,7 +54,7 @@ impl MatterBridge {
                 detail: if cfg.enabled {
                     "Connecting to python-matter-server".to_string()
                 } else {
-                    "Disabled in homemanager.yaml".to_string()
+                    "Turned off".to_string()
                 },
                 last_updated: now,
             }),

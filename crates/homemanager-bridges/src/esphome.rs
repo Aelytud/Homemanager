@@ -322,7 +322,7 @@ impl EsphomeBridge {
                 detail: if cfg.enabled {
                     "Connecting to ESPHome nodes on port 6053".to_string()
                 } else {
-                    "Disabled in homemanager.yaml".to_string()
+                    "Turned off".to_string()
                 },
                 last_updated: now,
             }),

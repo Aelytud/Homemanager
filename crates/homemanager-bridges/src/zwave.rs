@@ -55,7 +55,7 @@ impl ZwaveBridge {
                 detail: if cfg.enabled {
                     "Connecting to Z-Wave JS server".to_string()
                 } else {
-                    "Disabled in homemanager.yaml".to_string()
+                    "Turned off".to_string()
                 },
                 last_updated: now,
             }),

@@ -326,22 +326,32 @@
     <Section title="Protocol bridges">
       <div class="h-room-grid">
         {#each bridges as bridge (bridge.id)}
-          <Card title={bridge.name} description={`${bridge.kind} · ${bridge.endpoint}`}>
+          <Card title={bridge.name} description={bridge.enabled ? bridge.endpoint : 'Not set up'}>
             {#snippet aside()}
-              <Status tone={bridge.status === 'online' ? 'success' : bridge.status === 'degraded' ? 'warning' : 'info'}>
-                {bridge.status}
-              </Status>
+              {#if !bridge.enabled}
+                <Status>off</Status>
+              {:else if bridge.status === 'online'}
+                <Status tone="success">connected</Status>
+              {:else if bridge.status === 'pairing'}
+                <Status tone="info">connecting</Status>
+              {:else}
+                <Status tone="danger">not connected</Status>
+              {/if}
             {/snippet}
-            <KeyValue
-              items={[
-                { label: 'Devices', value: bridge.deviceCount },
-                { label: 'Entities', value: bridge.entityCount },
-                { label: 'Detail', value: bridge.detail }
-              ]}
-            />
+            {#if bridge.enabled}
+              <KeyValue
+                items={[
+                  { label: 'Devices', value: bridge.deviceCount },
+                  { label: 'Entities', value: bridge.entityCount }
+                ]}
+              />
+              {#if bridge.status !== 'online'}
+                <p class="h-bridge-detail">{bridge.detail}</p>
+              {/if}
+            {/if}
             {#if canManageBridges}
               <div class="h-bridge-actions">
-                {#if bridge.enabled}
+                {#if bridge.enabled && bridge.status === 'online'}
                   <Button
                     size="sm"
                     variant="secondary"
@@ -505,6 +515,7 @@
   .h-store { font-size: 14px; color: var(--ink); }
   .h-store.is-warn { color: var(--warning); }
   .h-card-actions { display: flex; gap: var(--space-2); }
+  .h-bridge-detail { margin: var(--space-3) 0 0; font-size: 13px; line-height: 18px; color: var(--ink-muted); overflow-wrap: anywhere; }
   .h-bridge-actions { margin-top: var(--space-3); display: flex; flex-wrap: wrap; gap: var(--space-2); }
   .h-drawer-form { display: flex; flex-direction: column; gap: var(--space-4); }
   .h-drawer-head-row { display: flex; align-items: center; justify-content: space-between; }

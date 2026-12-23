@@ -53,7 +53,7 @@ impl ZigbeeMqttBridge {
                 detail: if cfg.enabled {
                     "Connecting to MQTT broker".to_string()
                 } else {
-                    "Disabled in homemanager.yaml".to_string()
+                    "Turned off".to_string()
                 },
                 last_updated: now,
             }),
@@ -928,7 +928,10 @@ impl ProtocolBridge for ZigbeeMqttBridge {
                     self.update_status(
                         &ctx,
                         DeviceStatus::Degraded,
-                        format!("Disconnected: {err}"),
+                        format!(
+                            "No MQTT broker at {}:{} ({err})",
+                            self.cfg.broker_host, self.cfg.broker_port
+                        ),
                     )
                     .await;
                 }
