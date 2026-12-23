@@ -176,6 +176,8 @@ pub struct BridgesConfig {
     pub zwave: ZwaveBridgeConfig,
     #[serde(default)]
     pub esphome: EsphomeBridgeConfig,
+    #[serde(default)]
+    pub nut: NutBridgeConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
@@ -267,6 +269,34 @@ impl Default for ZwaveBridgeConfig {
 
 fn default_zwave_ws() -> String {
     "ws://127.0.0.1:3000".to_string()
+}
+
+/// UPSes read from a NUT server (Network UPS Tools), such as a `UniFi` UPS or a NAS.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct NutBridgeConfig {
+    pub enabled: bool,
+    pub host: String,
+    pub port: u16,
+    /// Seconds between two readings (at least 5).
+    pub poll_secs: u64,
+}
+
+impl NutBridgeConfig {
+    pub fn endpoint(&self) -> String {
+        format!("{}:{}", self.host, self.port)
+    }
+}
+
+impl Default for NutBridgeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            host: "127.0.0.1".to_string(),
+            port: 3493,
+            poll_secs: 15,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq)]

@@ -56,6 +56,7 @@ pub async fn update_bridge_config(
         "zigbee_mqtt" => Protocol::Zigbee,
         "zwave" => Protocol::Zwave,
         "esphome" => Protocol::Esphome,
+        "nut" => Protocol::Nut,
         _ => return Err(ApiError::not_found(format!("unknown bridge '{id}'"))),
     };
 
@@ -95,7 +96,10 @@ pub async fn delete_bridge_config(
 ) -> Result<Json<Value>, ApiError> {
     user.require_permission(PERM_BRIDGES_MANAGE)
         .map_err(|e| ApiError::forbidden(e.to_string()))?;
-    if !matches!(id.as_str(), "matter" | "zigbee_mqtt" | "zwave" | "esphome") {
+    if !matches!(
+        id.as_str(),
+        "matter" | "zigbee_mqtt" | "zwave" | "esphome" | "nut"
+    ) {
         return Err(ApiError::not_found(format!("unknown bridge '{id}'")));
     }
     let info = state

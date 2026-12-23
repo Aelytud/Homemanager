@@ -46,6 +46,7 @@ printf '%s' 'a-password' | homemanager hash-password             # for auth.loca
 | `bridges.zigbee_mqtt` | `enabled`, `broker_host`, `broker_port`, `base_topic`, `ha_discovery_prefix`, `username`, `password` |
 | `bridges.zwave` | `enabled`, `ws_url` of Z-Wave JS UI |
 | `bridges.esphome` | `enabled`, `nodes[]` (`id`, `name`, `area_id`, `host`, `port`, `password`) |
+| `bridges.nut` | `enabled`, `host`, `port`, `poll_secs`: reads every UPS of a NUT server; the energy view shows it as a backup battery |
 | `bridges.simulator` | `enabled` (default `true`): simulated devices for demos and development |
 
 ## Migrating from the pre-Kronos format

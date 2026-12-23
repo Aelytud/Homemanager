@@ -7,7 +7,7 @@ use chrono::{DateTime, Duration, FixedOffset, Utc};
 use serde::Deserialize;
 
 use homemanager_core::energy::{
-    EnergyBucket, EnergyDashboard, EnergyDeviceBreakdown, EnergyFlow, EnergySample, EnergyTotals,
+    EnergyBucket, EnergyDashboard, EnergyDeviceBreakdown, EnergySample, EnergyTotals, live_flow,
 };
 use homemanager_core::model::{Area, Domain, Entity};
 use homemanager_core::rbac::{PERM_ENERGY_MANAGE, PERM_ENERGY_READ};
@@ -63,7 +63,14 @@ pub async fn get_energy(
 
     let entities = state.registry.list_entities().await;
     let areas = state.registry.list_areas().await;
-    let flow = compute_live_flow(&entities);
+    let mut flow = live_flow(&entities);
+    let devices = state.registry.list_devices().await;
+    for b in &mut flow.batteries {
+        b.name = devices
+            .iter()
+            .find(|d| d.id == b.device_id)
+            .map_or_else(|| "Battery".to_string(), |d| d.name.clone());
+    }
 
     let now = Utc::now();
     let offset = state
@@ -150,62 +157,6 @@ pub async fn record_energy_sample(
         .await
         .map_err(ApiError::internal)?;
     Ok((StatusCode::CREATED, Json(sample)))
-}
-
-fn find_role_power(entities: &[Entity], role: &str, fallback_id: &str) -> Option<f64> {
-    entities
-        .iter()
-        .find(|e| {
-            e.attributes.get("energy_role").and_then(|v| v.as_str()) == Some(role)
-                || e.id == fallback_id
-        })
-        .and_then(|e| e.numeric_value)
-}
-
-fn compute_live_flow(entities: &[Entity]) -> EnergyFlow {
-    let home_direct = find_role_power(entities, "home", "sensor.home_power");
-    let metered_fallback: f64 = entities
-        .iter()
-        .filter(|e| e.attributes.get("energy_role").is_none())
-        .filter_map(entity_power_watts)
-        .sum();
-    let home_w = home_direct.unwrap_or(metered_fallback).max(0.0);
-    let solar_w = find_role_power(entities, "solar", "sensor.solar_power")
-        .unwrap_or(0.0)
-        .max(0.0);
-    let battery_soc_pct = find_role_power(entities, "battery_soc", "sensor.battery_soc");
-    let battery_net = find_role_power(entities, "battery", "sensor.battery_power");
-    let has_battery = battery_net.is_some() || battery_soc_pct.is_some();
-
-    let (battery_discharge_w, battery_charge_w) = match battery_net {
-        Some(v) if v >= 0.0 => (v, 0.0),
-        Some(v) => (0.0, -v),
-        None => (0.0, 0.0),
-    };
-
-    let has_any_meter =
-        home_direct.is_some() || solar_w > 0.0 || battery_net.is_some() || metered_fallback > 0.0;
-    let (grid_import_w, grid_export_w) =
-        match find_role_power(entities, "grid", "sensor.grid_power") {
-            Some(v) if v >= 0.0 => (v, 0.0),
-            Some(v) => (0.0, -v),
-            None if has_any_meter => {
-                let net = home_w + battery_charge_w - solar_w - battery_discharge_w;
-                if net >= 0.0 { (net, 0.0) } else { (0.0, -net) }
-            }
-            None => (0.0, 0.0),
-        };
-
-    EnergyFlow {
-        solar_w: round1(solar_w),
-        home_w: round1(home_w),
-        grid_import_w: round1(grid_import_w),
-        grid_export_w: round1(grid_export_w),
-        battery_charge_w: round1(battery_charge_w),
-        battery_discharge_w: round1(battery_discharge_w),
-        battery_soc_pct: battery_soc_pct.map(round1),
-        has_battery,
-    }
 }
 
 fn sum_totals(buckets: &[EnergyBucket]) -> EnergyTotals {

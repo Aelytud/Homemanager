@@ -1,5 +1,6 @@
 pub mod esphome;
 pub mod matter;
+pub mod nut;
 pub mod zigbee_mqtt;
 pub mod zwave;
 
@@ -17,9 +18,10 @@ use tracing::warn;
 use homemanager_core::CancellationToken;
 use homemanager_core::automation::CommandExecutor;
 use homemanager_core::config::{
-    BridgesConfig, EsphomeBridgeConfig, MatterBridgeConfig, ZigbeeMqttConfig, ZwaveBridgeConfig,
+    BridgesConfig, EsphomeBridgeConfig, MatterBridgeConfig, NutBridgeConfig, ZigbeeMqttConfig,
+    ZwaveBridgeConfig,
 };
-use homemanager_core::energy::EnergySample;
+use homemanager_core::energy::{EnergySample, live_flow};
 use homemanager_core::model::{
     BridgeConfigRecord, BridgeInfo, Entity, EntityCommand, PairingRequest, PairingResponse,
     Protocol,
@@ -29,6 +31,7 @@ use homemanager_db::StateStore;
 
 use self::esphome::EsphomeBridge;
 use self::matter::MatterBridge;
+use self::nut::NutBridge;
 use self::zigbee_mqtt::ZigbeeMqttBridge;
 use self::zwave::ZwaveBridge;
 
@@ -77,6 +80,9 @@ impl BridgeManager {
 
         let esphome: Arc<dyn ProtocolBridge> = EsphomeBridge::new(cfg.esphome.clone());
         bridges.insert(esphome.id().to_string(), esphome);
+
+        let nut: Arc<dyn ProtocolBridge> = NutBridge::new(cfg.nut.clone());
+        bridges.insert(nut.id().to_string(), nut);
 
         Arc::new(Self {
             base_cfg: cfg.clone(),
@@ -160,7 +166,7 @@ impl BridgeManager {
         let by_id: HashMap<String, BridgeConfigRecord> =
             stored.into_iter().map(|r| (r.id.clone(), r)).collect();
 
-        ["matter", "zigbee_mqtt", "zwave", "esphome"]
+        ["matter", "zigbee_mqtt", "zwave", "esphome", "nut"]
             .into_iter()
             .map(|id| {
                 if let Some(rec) = by_id.get(id) {
@@ -194,6 +200,15 @@ impl BridgeManager {
                         endpoint: self.base_cfg.zwave.ws_url.clone(),
                         enabled: self.base_cfg.zwave.enabled,
                         config: serde_json::to_value(&self.base_cfg.zwave)
+                            .unwrap_or_else(|_| json!({})),
+                        updated_at: now,
+                    },
+                    "nut" => BridgeConfigRecord {
+                        id: "nut".to_string(),
+                        protocol: Protocol::Nut,
+                        endpoint: self.base_cfg.nut.endpoint(),
+                        enabled: self.base_cfg.nut.enabled,
+                        config: serde_json::to_value(&self.base_cfg.nut)
                             .unwrap_or_else(|_| json!({})),
                         updated_at: now,
                     },
@@ -286,66 +301,16 @@ impl BridgeManager {
 }
 
 pub fn compute_energy_sample(entities: &[Entity]) -> Option<EnergySample> {
-    let find_role = |role: &str, fallback_id: &str| -> Option<f64> {
-        entities
-            .iter()
-            .find(|e| {
-                e.attributes.get("energy_role").and_then(|v| v.as_str()) == Some(role)
-                    || e.id == fallback_id
-            })
-            .and_then(|e| e.numeric_value)
-    };
-
-    let home_direct = find_role("home", "sensor.home_power");
-    let solar_opt = find_role("solar", "sensor.solar_power");
-    let batt_opt = find_role("battery", "sensor.battery_power");
-    let batt_soc = find_role("battery_soc", "sensor.battery_soc");
-    let grid_opt = find_role("grid", "sensor.grid_power");
-
-    let metered_sum: f64 = entities
-        .iter()
-        .filter(|e| e.attributes.get("energy_role").is_none())
-        .filter_map(|e| match (e.unit.as_deref(), e.numeric_value) {
-            (Some("W"), Some(v)) if v > 0.0 => Some(v),
-            (Some("kW"), Some(v)) if v > 0.0 => Some(v * 1000.0),
-            _ => None,
-        })
-        .sum();
-
-    if home_direct.is_none()
-        && solar_opt.is_none()
-        && batt_opt.is_none()
-        && grid_opt.is_none()
-        && metered_sum <= 0.0
-    {
-        return None;
-    }
-
-    let home_w = home_direct.unwrap_or(metered_sum).max(0.0);
-    let solar_w = solar_opt.unwrap_or(0.0).max(0.0);
-    let (battery_discharge_w, battery_charge_w) = match batt_opt {
-        Some(v) if v >= 0.0 => (v, 0.0),
-        Some(v) => (0.0, -v),
-        None => (0.0, 0.0),
-    };
-    let (grid_import_w, grid_export_w) = match grid_opt {
-        Some(v) if v >= 0.0 => (v, 0.0),
-        Some(v) => (0.0, -v),
-        None => {
-            let net = home_w + battery_charge_w - solar_w - battery_discharge_w;
-            if net >= 0.0 { (net, 0.0) } else { (0.0, -net) }
-        }
-    };
-
-    Some(EnergySample {
+    let flow = live_flow(entities);
+    flow.metered.then(|| EnergySample {
         recorded_at: Utc::now(),
-        solar_w,
-        home_w,
-        grid_import_w,
-        grid_export_w,
-        battery_charge_w,
-        battery_discharge_w,
-        battery_soc_pct: batt_soc,
+        solar_w: flow.solar_w,
+        home_w: flow.home_w,
+        grid_import_w: flow.grid_import_w,
+        grid_export_w: flow.grid_export_w,
+        battery_charge_w: flow.battery_charge_w,
+        battery_discharge_w: flow.battery_discharge_w,
+        battery_soc_pct: flow.battery_soc_pct,
     })
 }
 
@@ -418,6 +383,18 @@ fn build_bridge_from_record(
                 cfg.enabled = r.enabled;
             }
             Ok(EsphomeBridge::new(cfg))
+        }
+        "nut" => {
+            let mut cfg = rec
+                .and_then(|r| serde_json::from_value::<NutBridgeConfig>(r.config.clone()).ok())
+                .unwrap_or_else(|| base.nut.clone());
+            if let Some(r) = rec {
+                cfg.enabled = r.enabled;
+            }
+            if cfg.enabled && cfg.host.trim().is_empty() {
+                return Err(anyhow!("nut.host is required"));
+            }
+            Ok(NutBridge::new(cfg))
         }
         other => Err(anyhow!("unknown bridge id '{other}'")),
     }

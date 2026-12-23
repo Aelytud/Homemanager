@@ -151,6 +151,8 @@
   let z2mUsername = $state('');
   let z2mPassword = $state('');
   let espNodes = $state<EspNodeDraft[]>([]);
+  let nutHost = $state('');
+  let nutPort = $state('3493');
   let savingCfg = $state(false);
 
   async function loadBridgeConfigs(): Promise<void> {
@@ -196,6 +198,9 @@
       z2mHaPrefix = String(cfg.ha_discovery_prefix ?? 'homeassistant');
       z2mUsername = typeof cfg.username === 'string' ? cfg.username : '';
       z2mPassword = '';
+    } else if (b.id === 'nut') {
+      nutHost = String(cfg.host ?? '');
+      nutPort = String(cfg.port ?? 3493);
     } else if (b.id === 'esphome') {
       const rawNodes = Array.isArray(cfg.nodes) ? (cfg.nodes as Record<string, unknown>[]) : [];
       espNodes = rawNodes.map((n) => ({
@@ -237,6 +242,10 @@
           username: z2mUsername.trim() || null,
           password: z2mPassword || null
         };
+      } else if (id === 'nut') {
+        const port = Math.max(1, Math.min(65535, Number(nutPort) || 3493));
+        endpoint = `${nutHost.trim()}:${port}`;
+        config = { enabled: cfgEnabled, host: nutHost.trim(), port };
       } else if (id === 'esphome') {
         const nodes = espNodes.map((n) => ({
           id: n.id.trim(),
@@ -351,7 +360,7 @@
             {/if}
             {#if canManageBridges}
               <div class="h-bridge-actions">
-                {#if bridge.enabled && bridge.status === 'online'}
+                {#if bridge.enabled && bridge.status === 'online' && bridge.id !== 'nut'}
                   <Button
                     size="sm"
                     variant="secondary"
@@ -456,6 +465,11 @@
       <div class="h-form-grid">
         <Input label="MQTT username" optional bind:value={z2mUsername} />
         <Input label="MQTT password" optional type="password" bind:value={z2mPassword} />
+      </div>
+    {:else if cfgDrawerBridge?.id === 'nut'}
+      <div class="h-form-grid">
+        <Input label="NUT server" bind:value={nutHost} required placeholder="ups-01.lan.example.com" />
+        <Input label="Port" type="number" bind:value={nutPort} required placeholder="3493" />
       </div>
     {:else if cfgDrawerBridge?.id === 'esphome'}
       <div class="h-drawer-head-row">

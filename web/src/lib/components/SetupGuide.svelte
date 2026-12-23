@@ -40,7 +40,8 @@
     { id: 'zigbee_mqtt', name: 'Zigbee', need: 'A Zigbee USB stick running Zigbee2MQTT, and an MQTT broker.' },
     { id: 'matter', name: 'Matter / Thread', need: 'A Matter server (python-matter-server) reachable over WebSocket.' },
     { id: 'zwave', name: 'Z-Wave', need: 'A Z-Wave stick running Z-Wave JS UI with its WebSocket server on.' },
-    { id: 'esphome', name: 'ESPHome', need: 'ESP boards flashed with ESPHome; you only need their IP address.' }
+    { id: 'esphome', name: 'ESPHome', need: 'ESP boards flashed with ESPHome; you only need their IP address.' },
+    { id: 'nut', name: 'UPS / rack battery', need: 'A UPS or NAS that offers a NUT server; you only need its address.' }
   ] as const;
 
   const bridgeState = (id: string) => bridges.find((b) => b.id === id);

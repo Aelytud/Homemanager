@@ -12,6 +12,7 @@ pub enum Protocol {
     Zwave,
     Esphome,
     Mqtt,
+    Nut,
     Virtual,
 }
 
@@ -23,6 +24,7 @@ impl Protocol {
             Self::Zwave => "zwave",
             Self::Esphome => "esphome",
             Self::Mqtt => "mqtt",
+            Self::Nut => "nut",
             Self::Virtual => "virtual",
         }
     }
@@ -34,6 +36,7 @@ impl Protocol {
             "zwave" => Self::Zwave,
             "esphome" => Self::Esphome,
             "mqtt" => Self::Mqtt,
+            "nut" => Self::Nut,
             _ => Self::Virtual,
         }
     }

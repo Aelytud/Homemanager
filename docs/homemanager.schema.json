@@ -72,6 +72,12 @@
           "enabled": false,
           "ws_url": "ws://127.0.0.1:5580/ws"
         },
+        "nut": {
+          "enabled": false,
+          "host": "127.0.0.1",
+          "poll_secs": 15,
+          "port": 3493
+        },
         "zigbee_mqtt": {
           "base_topic": "zigbee2mqtt",
           "broker_host": "127.0.0.1",
@@ -247,6 +253,15 @@
           "default": {
             "enabled": false,
             "ws_url": "ws://127.0.0.1:5580/ws"
+          }
+        },
+        "nut": {
+          "$ref": "#/$defs/NutBridgeConfig",
+          "default": {
+            "enabled": false,
+            "host": "127.0.0.1",
+            "poll_secs": 15,
+            "port": 3493
           }
         },
         "zigbee_mqtt": {
@@ -605,6 +620,35 @@
         "ws_url": {
           "type": "string",
           "default": "ws://127.0.0.1:5580/ws"
+        }
+      },
+      "additionalProperties": false
+    },
+    "NutBridgeConfig": {
+      "description": "UPSes read from a NUT server (Network UPS Tools), such as a `UniFi` UPS or a NAS.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "host": {
+          "type": "string",
+          "default": "127.0.0.1"
+        },
+        "poll_secs": {
+          "description": "Seconds between two readings (at least 5).",
+          "type": "integer",
+          "format": "uint64",
+          "default": 15,
+          "minimum": 0
+        },
+        "port": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 3493,
+          "maximum": 65535,
+          "minimum": 0
         }
       },
       "additionalProperties": false

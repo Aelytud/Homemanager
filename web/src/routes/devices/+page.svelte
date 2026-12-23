@@ -75,7 +75,7 @@
   const filterFields = $derived([
     { key: 'area', label: 'Room', options: areas.map((a) => ({ value: a.id, label: a.name })) },
     { key: 'domain', label: 'Type', options: DOMAINS.map((d) => ({ value: d, label: d.replace('_', ' ') })) },
-    { key: 'protocol', label: 'Protocol', options: ['zigbee', 'matter', 'esphome', 'mqtt', 'zwave'].map((p) => ({ value: p, label: p })) },
+    { key: 'protocol', label: 'Protocol', options: ['zigbee', 'matter', 'esphome', 'mqtt', 'zwave', 'nut'].map((p) => ({ value: p, label: p })) },
     { key: 'status', label: 'Device status', options: ['online', 'degraded', 'offline'].map((p) => ({ value: p, label: p })) }
   ]);
 
@@ -147,8 +147,8 @@
     { value: 'home', label: 'Home total power' },
     { value: 'solar', label: 'Solar generation' },
     { value: 'grid', label: 'Grid meter' },
-    { value: 'battery', label: 'Battery power' },
-    { value: 'battery_soc', label: 'Battery state of charge (%)' }
+    { value: 'battery', label: 'Solar or house battery: power (+ gives, − charges)' },
+    { value: 'battery_soc', label: 'Solar or house battery: charge (%)' }
   ];
 
   async function saveEntityMeta(e: SubmitEvent): Promise<void> {

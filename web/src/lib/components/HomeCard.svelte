@@ -32,7 +32,7 @@
   import CustomCard from './CustomCard.svelte';
   import TrendChart from './TrendChart.svelte';
   import { api } from '$lib/api/client.js';
-  import { entityIcon, formatRunDetail, formatRunStatus, hasPowerMeter, isControllable, isRunError, stateText } from '$lib/entity.js';
+  import { entityIcon, formatRunDetail, formatRunStatus, isControllable, isRunError, stateText } from '$lib/entity.js';
   import {
     getAreas,
     getAutomations,
@@ -232,7 +232,7 @@
   </section>
 {:else if kind === 'energy_flow'}
   {@const energy = getEnergy()}
-  {@const metered = hasPowerMeter(entities)}
+  {@const metered = Boolean(energy?.flow.metered)}
   <section class="hc">
     {@render head(card.title, energy && metered ? `${(energy.flow.homeW / 1000).toFixed(2)} kW now` : undefined, '/energy')}
     {#if energy && metered}

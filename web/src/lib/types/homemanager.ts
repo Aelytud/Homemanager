@@ -6,7 +6,7 @@ import type {
   Tone
 } from '@aelytud/kronos-ui';
 
-export type Protocol = 'matter' | 'zigbee' | 'zwave' | 'esphome' | 'mqtt' | 'virtual';
+export type Protocol = 'matter' | 'zigbee' | 'zwave' | 'esphome' | 'mqtt' | 'nut' | 'virtual';
 export type DeviceStatus = 'online' | 'degraded' | 'offline' | 'pairing';
 export type Domain =
   | 'light'
@@ -218,6 +218,25 @@ export interface EnergyFlow {
   batteryDischargeW: number;
   batterySocPct: number | null;
   hasBattery: boolean;
+  metered: boolean;
+  hasSolar: boolean;
+  hasGridMeter: boolean;
+  batteries: EnergyBattery[];
+}
+
+export interface EnergyBattery {
+  deviceId: string;
+  name: string;
+  /** storage: solar or house battery; backup: a UPS. */
+  kind: 'storage' | 'backup';
+  state: 'charging' | 'discharging' | 'standby' | 'low' | 'unknown';
+  socPct: number | null;
+  chargeW: number;
+  dischargeW: number;
+  loadW: number | null;
+  runtimeMin: number | null;
+  /** Entity worth a chart: the charge of a storage, the load of a backup. */
+  trendEntityId: string | null;
 }
 
 export interface EnergyTotals {
