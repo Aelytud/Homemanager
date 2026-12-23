@@ -57,7 +57,7 @@
 
   const subNavItems = $derived.by<TabItem[]>(() => {
     const items: TabItem[] = [
-      { value: 'general', label: 'Rooms & General', count: areas.length }
+      { value: 'general', label: 'Rooms & general', count: areas.length }
     ];
     if (session.can('bridges.read')) {
       items.push({ value: 'integrations', label: 'Integrations', count: bridges.length });

@@ -263,7 +263,7 @@
 <PageLayout variant="split">
   {#snippet header()}
     <PageHeader
-      breadcrumbs={[{ label: 'Automation & Devices' }]}
+      breadcrumbs={[{ label: 'Automation & devices' }]}
       title="Devices"
       description="Everything paired with the home: where it is, how it is connected and whether it answers. Switch things on the Home page."
     />

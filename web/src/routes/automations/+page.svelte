@@ -234,7 +234,7 @@
 <PageLayout>
   {#snippet header()}
     <PageHeader
-      breadcrumbs={[{ label: 'Automation & Devices' }]}
+      breadcrumbs={[{ label: 'Automation & devices' }]}
       title="Automations & scenes"
       description="Create event-driven automations and multi-device scenes with visual rules."
     >

@@ -26,7 +26,7 @@
   function shortName(d: DeviceItem): string {
     const a = areaName(d.areaId);
     const n = d.name.startsWith(`${a} `) ? d.name.slice(a.length + 1) : d.name;
-    return n.charAt(0).toUpperCase() + n.slice(1);
+    return n === d.name ? n : n.charAt(0).toUpperCase() + n.slice(1);
   }
 
   const TONE: Record<DeviceStatus, Tone> = {
@@ -41,6 +41,10 @@
     offline: 'Offline',
     pairing: 'Pairing'
   };
+
+  /** A bridge that is switched off is not a fault. */
+  const bridgeTone = (b: BridgeItem): Tone | undefined => (b.enabled === false ? undefined : TONE[b.status]);
+  const bridgeWord = (b: BridgeItem) => (b.enabled === false ? 'Off' : WORD[b.status]);
 
   let query = $state('');
   let issues = $state(false);
@@ -196,7 +200,7 @@
 <PageLayout variant="split" class="tp">
   {#snippet header()}
     <PageHeader
-      breadcrumbs={[{ label: 'Automation & Devices' }]}
+      breadcrumbs={[{ label: 'Automation & devices' }]}
       title="Topology"
       description="Connections, signal quality and battery levels"
     />
@@ -272,7 +276,7 @@
                 <Icon name="router" size={16} />
                 <strong>{b.name}</strong>
                 <span class="branch-meta">{b.protocol} · {rows.length}/{total}</span>
-                <Status tone={TONE[b.status]}>{WORD[b.status]}</Status>
+                <Status tone={bridgeTone(b)}>{bridgeWord(b)}</Status>
               </button>
             {:else}
               <h2 class="unassigned-title">Unassigned devices</h2>
@@ -286,6 +290,8 @@
                 onclick={() =>
                   (folded = closed ? folded.filter((k) => k !== id) : [...folded, id])}
               />
+            {:else}
+              <span class="fold-space" aria-hidden="true"></span>
             {/if}
           </div>
 
@@ -302,13 +308,11 @@
                   <small>{areaName(d.areaId)}</small>
                 </span>
                 <span class="device-signal">
-                  <SignalBars lqi={d.lqi} />
+                  {#if typeof d.lqi === 'number'}<SignalBars lqi={d.lqi} />{/if}
                 </span>
                 <span class="device-bat" class:warn={lowBattery(d)}>
                   {#if typeof d.batteryPct === 'number'}
                     {d.batteryPct}%
-                  {:else}
-                    —
                   {/if}
                 </span>
                 <Status tone={TONE[d.status]}>{WORD[d.status]}</Status>
@@ -336,7 +340,7 @@
       >
         {#snippet status()}
           {#if sel.kind === 'bridge'}
-            <Status tone={TONE[sel.b.status]}>{WORD[sel.b.status]}</Status>
+            <Status tone={bridgeTone(sel.b)}>{bridgeWord(sel.b)}</Status>
           {:else if sel.kind === 'device'}
             <Status tone={TONE[sel.d.status]}>{WORD[sel.d.status]}</Status>
           {/if}
@@ -389,11 +393,12 @@
     background: var(--bg-100);
     border: 1px solid var(--line);
   }
+  /* Keeps the states in one column whether or not a lane can be folded. */
+  .fold-space { flex: none; width: var(--control-md); }
   .unassigned-title { flex: 1; margin: 0; padding-left: var(--space-3); font-size: 14px; font-weight: 500; }
   .branch {
     flex: 1;
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
     gap: var(--space-3);
     min-width: 0;
@@ -410,17 +415,18 @@
   .branch:hover { background: var(--hover); }
   .branch[aria-pressed='true'] { background: var(--bg-300); }
   .branch strong { font-size: 14px; font-weight: 500; }
-  .branch-meta { margin-right: auto; font-size: 13px; color: var(--ink-muted); }
+  .branch-meta { flex: 1; min-width: 0; font-size: 13px; color: var(--ink-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .device > :global(.u-status) { justify-self: end; }
   .device {
     display: grid;
     align-items: center;
     gap: var(--space-3);
-    grid-template-columns: minmax(0, 1fr) auto auto auto;
+    grid-template-columns: minmax(0, 1fr) auto 48px 72px;
     position: relative;
     width: calc(100% - var(--space-6));
     margin-left: var(--space-6);
     margin-top: 2px;
-    padding: var(--space-2) var(--space-3);
+    padding: var(--space-2) calc(var(--control-md) + var(--space-5)) var(--space-2) var(--space-3);
     border: 0;
     border-bottom: 1px solid var(--line);
     border-radius: var(--radius-sm);

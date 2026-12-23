@@ -74,11 +74,13 @@
         {#if current >= 0}Next: <strong>{NEXT[current]}</strong>. Three steps until this page shows your own rooms and devices.{:else}The essentials are done. The power step below is optional.{/if}
       </p>
     </div>
+    <div class="sg-side">
+      <button type="button" class="sg-close" onclick={onhide}>Hide guide</button>
     <div class="sg-count" role="progressbar" aria-label="Setup progress" aria-valuemin={0} aria-valuemax={3} aria-valuenow={done}>
       <span class="sg-count-n">{done}<small>/3</small></span>
       <span class="sg-pips">{#each [0, 1, 2] as i (i)}<i class:is-on={i < done}></i>{/each}</span>
     </div>
-    <button type="button" class="sg-close" onclick={onhide}>Hide guide</button>
+    </div>
   </header>
 
   <ol class="sg-steps">
@@ -155,20 +157,21 @@
 
 <style>
   .sg { display: flex; flex-direction: column; border-radius: var(--radius-lg); background: var(--bg-100); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 38%, var(--line-strong)), 0 0 0 4px color-mix(in srgb, var(--accent) 7%, transparent); overflow: hidden; }
-  .sg-head { position: relative; isolation: isolate; display: flex; align-items: center; gap: var(--space-6); padding: var(--space-6) var(--space-6) var(--space-6); border-bottom: 1px solid var(--line); background: linear-gradient(100deg, var(--bg-100) 35%, color-mix(in srgb, var(--accent) 10%, var(--bg-100))); }
+  .sg-head { position: relative; isolation: isolate; display: flex; align-items: center; gap: var(--space-6); padding: var(--space-6); border-bottom: 1px solid var(--line); background: linear-gradient(100deg, var(--bg-100) 35%, color-mix(in srgb, var(--accent) 10%, var(--bg-100))); }
   .sg-art { position: absolute; inset: 0; z-index: -1; --ascii-ink: var(--accent); -webkit-mask-image: linear-gradient(90deg, transparent 30%, black 85%); mask-image: linear-gradient(90deg, transparent 30%, black 85%); }
   .sg-intro { flex: 1; min-width: 0; }
   .sg-eyebrow { display: block; margin-bottom: var(--space-1); font-size: 13px; font-weight: 600; color: var(--accent); }
   .sg-intro h2 { margin: 0; font-size: 24px; line-height: 30px; font-weight: 600; letter-spacing: -0.02em; }
   .sg-intro p { margin: var(--space-2) 0 0; color: var(--ink-muted); font-size: 14px; }
   .sg-intro p strong { color: var(--ink); font-weight: 600; }
+  .sg-side { align-self: stretch; display: flex; flex-direction: column; align-items: flex-end; justify-content: space-between; gap: var(--space-3); }
   .sg-count { display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-2); }
   .sg-count-n { font-size: 34px; line-height: 1; font-weight: 600; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
   .sg-count-n small { font-size: 16px; font-weight: 500; color: var(--ink-muted); }
   .sg-pips { display: flex; gap: var(--space-1); }
   .sg-pips i { width: 22px; height: 4px; border-radius: 2px; background: var(--bg-300); transition: background-color 300ms ease; }
   .sg-pips i.is-on { background: var(--accent); }
-  .sg-close { align-self: flex-start; margin: calc(-1 * var(--space-2)) calc(-1 * var(--space-3)) 0 0; padding: var(--space-2) var(--space-3); border: 0; border-radius: var(--radius-md); background: none; color: var(--ink-muted); font: inherit; font-size: 13px; cursor: pointer; }
+  .sg-close { margin: calc(-1 * var(--space-2)) calc(-1 * var(--space-3)) 0 0; padding: var(--space-2) var(--space-3); border: 0; border-radius: var(--radius-md); background: none; color: var(--ink-muted); font: inherit; font-size: 13px; cursor: pointer; }
   .sg-close:hover { background: var(--bg-200); color: var(--ink); }
   .sg-close:focus-visible, .sg-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 

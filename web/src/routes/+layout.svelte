@@ -190,7 +190,7 @@
     }
     if (session.can('energy.read')) {
       overviewItems.push({
-        label: 'Solar & Energy',
+        label: 'Solar & energy',
         href: '/energy',
         icon: 'sun' as const,
         active: p.startsWith('/energy')
@@ -236,7 +236,7 @@
     }
     if (session.canViewAccess) {
       systemItems.push({
-        label: 'Access & Groups',
+        label: 'Access & groups',
         href: '/access',
         icon: 'shield' as const,
         active: p.startsWith('/access')
@@ -259,7 +259,7 @@
 
     const groups: NavGroupDef[] = [];
     if (overviewItems.length > 0) groups.push({ title: 'Home', items: overviewItems });
-    if (controlItems.length > 0) groups.push({ title: 'Automation & Devices', items: controlItems });
+    if (controlItems.length > 0) groups.push({ title: 'Automation & devices', items: controlItems });
     if (systemItems.length > 0) groups.push({ title: 'System', items: systemItems });
     return groups;
   });
@@ -327,7 +327,7 @@
           Signed in as <strong>{session.user.displayName ?? session.user.username}</strong>
           with Authentik groups:
           <code>{(session.user.groups ?? []).join(', ') || '(none)'}</code>.
-          Matching <code>grp-homemanager-*</code> groups are auto-discovered and start with read-only empty permissions until an administrator configures them in Access &amp; Groups.
+          Matching <code>grp-homemanager-*</code> groups are auto-discovered and start with read-only empty permissions until an administrator configures them in Access &amp; groups.
         </Callout>
         <EmptyState
           title="Waiting for access"

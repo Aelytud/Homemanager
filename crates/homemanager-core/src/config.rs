@@ -57,7 +57,7 @@ pub struct InstanceConfig {
 impl Default for InstanceConfig {
     fn default() -> Self {
         Self {
-            name: "homemanager".to_string(),
+            name: "Homemanager".to_string(),
             subtitle: "home".to_string(),
             timezone: "UTC".to_string(),
             history_retention_days: 90,
