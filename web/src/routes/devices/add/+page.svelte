@@ -5,35 +5,29 @@
    * really happens; nothing sends the person to another page in between.
    */
   import { onDestroy, untrack } from 'svelte';
+  import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { Button, Callout, ChoiceGrid, Input, PageHeader, PageLayout, Select, errorMessage, pushToast } from '@aelytud/kronos-ui';
+  import { Button, Callout, ChoiceGrid, Icon, Input, Select, Steps, errorMessage, pushToast } from '@aelytud/kronos-ui';
   import ConnectionFields from '$lib/components/ConnectionFields.svelte';
   import { homeApi } from '$lib/api/homemanager.js';
-  import { ConnectionForm, connectionProblem, slug } from '$lib/connection.svelte.js';
+  import { ConnectionForm, INTEGRATIONS, connectionProblem, connectionState, slug, type IntegrationId } from '$lib/connection.svelte.js';
   import { session } from '$lib/state/session.svelte.js';
   import { getAreas, getBridges, getDevices, refreshAll, saveBridgeConfig, startPairing, updateDevice } from '$lib/state/home.svelte.js';
   import type { BridgeConfigItem } from '$lib/types/homemanager.js';
 
-  const KINDS = [
-    { id: 'zigbee_mqtt', name: 'Zigbee', what: 'Bulbs, plugs, buttons and sensors from IKEA, Hue, Aqara and others', via: 'The Zigbee antenna is run by Zigbee2MQTT. Homemanager reads it through its MQTT broker.' },
-    { id: 'matter', name: 'Matter or Thread', what: 'Devices with a Matter logo and an 11-digit code', via: 'Matter devices are reached through a Matter server (python-matter-server).' },
-    { id: 'zwave', name: 'Z-Wave', what: 'Mostly locks, blinds and wall switches', via: 'The Z-Wave antenna is run by Z-Wave JS UI. Its WebSocket server must be switched on.' },
-    { id: 'esphome', name: 'ESPHome board', what: 'ESP32 and ESP8266 boards in the Wi-Fi', via: '' },
-    { id: 'nut', name: 'UPS or rack battery', what: 'A UPS or NAS that shares its state over NUT', via: 'Only the address is needed; the UPS shows up by itself.' }
-  ] as const;
-  type KindId = (typeof KINDS)[number]['id'];
-
   const kinds = $derived(
-    KINDS.map((k) => {
+    INTEGRATIONS.map((k) => {
       const b = getBridges().find((x) => x.id === k.id);
-      const state = b?.status === 'online' ? `Connected, ${b.deviceCount} ${b.deviceCount === 1 ? 'device' : 'devices'}` : 'Connection fails';
-      return { id: k.id, title: k.name, description: k.what, meta: b?.enabled ? state : undefined };
+      return { id: k.id, title: k.name, description: k.what, meta: b?.enabled ? connectionState(b).word : undefined };
     })
   );
 
-  const wanted = page.url.searchParams.get('kind');
-  let kindId = $state<KindId>(KINDS.find((k) => k.id === wanted)?.id ?? 'zigbee_mqtt');
-  const kind = $derived(KINDS.find((k) => k.id === kindId) ?? KINDS[0]);
+  const kind = $derived(INTEGRATIONS.find((k) => k.id === page.url.searchParams.get('kind')) ?? null);
+  const kindId = $derived<IntegrationId | ''>(kind?.id ?? '');
+  let chosen = $state('');
+  $effect(() => {
+    if (!chosen && getBridges().length) chosen = getBridges().find((b) => b.id === 'zigbee_mqtt' && b.enabled) ? 'zigbee_mqtt' : '';
+  });
   const bridge = $derived(getBridges().find((b) => b.id === kindId));
   const online = $derived(Boolean(bridge?.enabled && bridge.status === 'online'));
   const allowed = $derived(session.can('bridges.manage') && session.can('devices.manage'));
@@ -56,7 +50,7 @@
   // Fresh start for each kind: its saved connection, no old results.
   $effect(() => {
     const id = kindId;
-    if (!loaded || !bridge) return;
+    if (!id || !loaded || !bridge) return;
     if (untrack(() => form.id) === id) return;
     untrack(() => {
       form.load(bridge, configs.find((c) => c.id === id));
@@ -153,110 +147,113 @@
     }
   }
 
-  const HOWTO: Partial<Record<KindId, string>> = {
+  const HOWTO: Partial<Record<IntegrationId, string>> = {
     zigbee_mqtt: 'Hold the device close to the antenna and put it into pairing mode. Usually that means holding its button for five to ten seconds, or switching a bulb off and on six times.',
     zwave: 'Start the inclusion on the device, usually by pressing its button three times.'
   };
+
+  const connected = $derived(kindId === 'esphome' ? !editing : online && !editing);
+  const step = $derived(!kind ? 0 : connected && kindId !== 'esphome' ? 2 : 1);
+  const steps = $derived([{ label: 'What is it' }, { label: kindId === 'esphome' ? 'Address' : 'Connect' }, { label: kindId === 'nut' ? 'Done' : 'Add device' }]);
 </script>
 
-<PageLayout>
-  {#snippet header()}
-    <PageHeader breadcrumbs={[{ label: 'Devices', href: '/devices' }]} title="Add a device" />
-  {/snippet}
+{#snippet foundList()}
+  {#each found as d (d.id)}
+    {@const draft = drafts[d.id]}
+    {#if draft}
+      <form class="ad-item" onsubmit={(e) => { e.preventDefault(); void saveFound(d.id); }}>
+        <p>{[d.manufacturer, d.model].filter((x) => x && x !== 'Unknown').join(' ') || d.ieeeOrNodeId}</p>
+        <Input label="Name" bind:value={draft.name} required oninput={() => (saved[d.id] = false)} />
+        <Select label="Room" options={rooms} bind:value={draft.area} onchange={() => (saved[d.id] = false)} />
+        <Button type="submit" variant="secondary" disabled={saved[d.id] || !draft.name.trim()}>{saved[d.id] ? 'Saved' : 'Save'}</Button>
+      </form>
+    {/if}
+  {/each}
+{/snippet}
 
-  {#if !allowed}
-    <Callout tone="info" word="Not allowed">Only people who manage devices and connections can add devices.</Callout>
-  {:else}
-    <div class="ad">
-      <ChoiceGrid label="Kind of device" columns={1} searchable={false} items={kinds} value={kindId} onchange={(id) => (kindId = id as KindId)} />
+<div class="u-main-col">
+  <div class="u-flow">
+    <a class="u-flow-back" href="/devices"><Icon name="arrow-left" size={14} /> Devices</a>
+    <Steps numbered items={steps} current={step} onselect={(i) => { if (i === 0) void goto('/devices/add'); else if (i === 1 && kindId !== 'esphome') editing = true; }} />
 
-      <div class="ad-work">
-        {#if kindId === 'esphome'}
-          <h2>Address of the board</h2>
-          <p>The board must already run ESPHome and be in the network. Its name in ESPHome is also its address.</p>
-          <form onsubmit={(e) => { e.preventDefault(); void addBoard(); }}>
-            <div class="ad-two">
-              <Input label="Name" bind:value={board.name} required placeholder="Hallway sensor" />
-              <Select label="Room" options={rooms} bind:value={board.area} />
-            </div>
-            <Input label="Address" bind:value={board.host} required placeholder="hallway-sensor.lan" />
-            <Input label="API password" optional type="password" bind:value={board.password} autocomplete="new-password" />
-            {#if failure}<p class="ad-fail" role="alert">{failure}</p>{/if}
-            <div class="ad-acts"><Button type="submit" variant="primary" loading={connecting} disabled={!board.name.trim() || !board.host.trim()}>Add board</Button></div>
-          </form>
-        {:else if !online || editing}
-          <h2>{kindId === 'nut' ? 'Connect the UPS' : kindId === 'matter' ? 'Connect the Matter server' : 'Connect the antenna'}</h2>
-          <p>{kind.via}</p>
-          <form onsubmit={(e) => { e.preventDefault(); void connect(); }}>
-            <ConnectionFields {form} />
-            {#if connecting}
-              <p class="ad-say" role="status">Connecting…</p>
-            {:else if failure || (bridge?.enabled && bridge.status !== 'online' && !editing)}
-              <p class="ad-fail" role="alert">{failure ?? (bridge ? connectionProblem(bridge) : '')}</p>
-            {/if}
-            <div class="ad-acts">
-              <Button type="submit" variant="primary" loading={connecting} disabled={!form.complete}>Connect</Button>
-              {#if editing}<Button variant="ghost" onclick={() => (editing = false)}>Cancel</Button>{/if}
-            </div>
-          </form>
-        {:else}
-          <h2>{kindId === 'nut' ? 'Connected' : 'Find the device'}</h2>
+    {#if !allowed}
+      <section class="u-flow-card"><Callout tone="info" word="Not allowed">Only people who manage devices and connections can add devices.</Callout></section>
+    {:else if !kind}
+      <section class="u-flow-card" aria-labelledby="ad-title">
+        <header class="u-flow-head">
+          <h1 id="ad-title" class="u-flow-title">Add a device</h1>
+          <p class="u-flow-lede">Pick how it connects. The box or the manual shows the logo.</p>
+        </header>
+        <ChoiceGrid columns={1} items={kinds} bind:value={chosen} searchPlaceholder="Find a brand, e.g. IKEA" onconfirm={(id) => void goto(`/devices/add?kind=${id}`)} />
+        <footer class="u-flow-foot">
+          <a class="u-flow-link" href="/devices">Cancel</a>
+          <span class="u-flow-foot-spacer"></span>
+          <Button variant="primary" disabled={!chosen} onclick={() => void goto(`/devices/add?kind=${chosen}`)}>Continue</Button>
+        </footer>
+      </section>
+    {:else if kindId === 'esphome'}
+      <form class="u-flow-card" aria-labelledby="ad-title" onsubmit={(e) => { e.preventDefault(); void addBoard(); }}>
+        <header class="u-flow-head"><h1 id="ad-title" class="u-flow-title">Add an ESPHome board</h1><p class="u-flow-lede">{kind.via}</p></header>
+        <div class="ad-form">
+          <div class="ad-two">
+            <Input label="Name" bind:value={board.name} required placeholder="Hallway sensor" />
+            <Select label="Room" options={rooms} bind:value={board.area} />
+          </div>
+          <Input label="Address" bind:value={board.host} required placeholder="hallway-sensor.lan" />
+          <Input label="API password" optional type="password" bind:value={board.password} autocomplete="new-password" />
+        </div>
+        {#if failure}<Callout tone="danger" word="Not added">{failure}</Callout>{/if}
+        {@render foundList()}
+        <footer class="u-flow-foot">
+          <Button variant="ghost" icon="chevron-left" href="/devices/add">Back</Button>
+          <span class="u-flow-foot-spacer"></span>
+          <Button type="submit" variant="primary" loading={connecting} disabled={!board.name.trim() || !board.host.trim()}>Add board</Button>
+        </footer>
+      </form>
+    {:else if step === 1}
+      <form class="u-flow-card" aria-labelledby="ad-title" onsubmit={(e) => { e.preventDefault(); void connect(); }}>
+        <header class="u-flow-head"><h1 id="ad-title" class="u-flow-title">Connect {kind.name}</h1><p class="u-flow-lede">{kind.via} This is needed once.</p></header>
+        <ConnectionFields {form} />
+        {#if !connecting && (failure || (bridge?.enabled && bridge.status !== 'online' && !editing))}
+          <Callout tone="danger" word="Not connected">{failure ?? (bridge ? connectionProblem(bridge) : '')}</Callout>
+        {/if}
+        <footer class="u-flow-foot">
+          {#if editing}<Button variant="ghost" onclick={() => (editing = false)}>Cancel</Button>{:else}<Button variant="ghost" icon="chevron-left" href="/devices/add">Back</Button>{/if}
+          <span class="u-flow-foot-spacer"></span>
+          <Button type="submit" variant="primary" loading={connecting} disabled={!form.complete}>Connect</Button>
+        </footer>
+      </form>
+    {:else}
+      <section class="u-flow-card" aria-labelledby="ad-title">
+        <header class="u-flow-head">
+          <h1 id="ad-title" class="u-flow-title">{kindId === 'nut' ? 'The UPS is connected' : left ? 'Searching' : `Add a ${kind.name} device`}</h1>
+          <p class="u-flow-lede">{kindId === 'nut' ? `Homemanager reads ${bridge?.deviceCount} UPS from ${bridge?.endpoint}. It is listed under Solar & energy.` : kindId === 'matter' ? 'The code is on the device, its manual or its box, next to the Matter logo.' : HOWTO[kind.id]}</p>
+          <!-- Always there, so the page does not move when the search starts. -->
+          {#if kindId !== 'nut'}<p class="ad-say" role="status">{left ? `${clock} left` : 'The search runs for two minutes.'}</p>{/if}
+        </header>
+        {#if kindId === 'matter'}<Input label="Pairing code" bind:value={code} required placeholder="3497 011 2332" />{/if}
+        {#if failure}<Callout tone="danger" word="Not found">{failure}</Callout>{/if}
+        {@render foundList()}
+        <footer class="u-flow-foot">
+          <Button variant="ghost" icon="chevron-left" href="/devices/add">Back</Button>
+          <span class="u-flow-foot-spacer"></span>
           {#if kindId === 'nut'}
-            <p>Homemanager reads {bridge?.deviceCount} UPS from {bridge?.endpoint}. It is listed under Solar &amp; energy.</p>
-          {:else if kindId === 'matter'}
-            <p>The code is on the device, its manual or its box, next to the Matter logo.</p>
-            <form class="ad-code" onsubmit={(e) => { e.preventDefault(); void search(); }}>
-              <Input label="Pairing code" bind:value={code} required placeholder="3497 011 2332" />
-              <Button type="submit" variant="primary" loading={starting} disabled={!code.trim() || left > 0}>Add</Button>
-            </form>
+            <Button variant="primary" href="/energy">Open Solar &amp; energy</Button>
           {:else}
-            <p>{HOWTO[kindId]}</p>
-            <div class="ad-acts">
-              <Button variant={left ? 'secondary' : 'primary'} loading={starting} onclick={() => void search()}>{left ? 'Start again' : 'Search'}</Button>
-            </div>
+            {#if found.length}<Button href="/devices">Done</Button>{/if}
+            <Button variant={left ? 'secondary' : 'primary'} loading={starting} disabled={kindId === 'matter' && !code.trim()} onclick={() => void search()}>{left ? 'Search again' : 'Search'}</Button>
           {/if}
-          {#if left}<p class="ad-say" role="status">Searching for another <span class="ad-clock">{clock}</span></p>{/if}
-          {#if failure}<p class="ad-fail" role="alert">{failure}</p>{/if}
-          <button type="button" class="ad-change" onclick={() => (editing = true)}>Connected to {bridge?.endpoint.replace(/^\w+:\/\//, '')}. Change</button>
-        {/if}
-
-        {#if found.length}
-          <h2 class="ad-found">{found.length === 1 ? 'Found' : `Found ${found.length}`}</h2>
-          {#each found as d (d.id)}
-            {@const draft = drafts[d.id]}
-            {#if draft}
-              <form class="ad-item" onsubmit={(e) => { e.preventDefault(); void saveFound(d.id); }}>
-                <p>{[d.manufacturer, d.model].filter((x) => x && x !== 'Unknown').join(' ') || d.ieeeOrNodeId}</p>
-                <Input label="Name" bind:value={draft.name} required oninput={() => (saved[d.id] = false)} />
-                <Select label="Room" options={rooms} bind:value={draft.area} onchange={() => (saved[d.id] = false)} />
-                <Button type="submit" variant="secondary" disabled={saved[d.id] || !draft.name.trim()}>{saved[d.id] ? 'Saved' : 'Save'}</Button>
-              </form>
-            {/if}
-          {/each}
-        {/if}
-      </div>
-    </div>
-  {/if}
-</PageLayout>
+        </footer>
+      </section>
+    {/if}
+  </div>
+</div>
 
 <style>
-  .ad { display: grid; grid-template-columns: minmax(260px, 360px) minmax(0, 1fr); gap: var(--space-8); align-items: start; }
-  .ad-fail { color: var(--danger); }
-  .ad-work h2 { margin: 0 0 var(--space-1); font-size: 16px; line-height: 24px; font-weight: 600; }
-  .ad-work > p { margin: 0 0 var(--space-4); max-width: 68ch; font-size: 14px; line-height: 21px; color: var(--ink-muted); }
-  .ad-work > form:not(.ad-item) { display: flex; flex-direction: column; gap: var(--space-4); max-width: 560px; }
-  .ad-work .ad-code { flex-direction: row !important; align-items: flex-end; }
-  .ad-code > :global(:first-child) { flex: 1; }
+  .ad-form { display: flex; flex-direction: column; gap: var(--space-4); }
   .ad-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
-  .ad-acts { display: flex; gap: var(--space-2); }
-  .ad-work .ad-fail, .ad-work .ad-say { margin: 0; font-size: 14px; line-height: 21px; }
-  .ad-work > .ad-fail, .ad-work > .ad-say { margin-top: var(--space-4); }
-  .ad-work .ad-fail { color: var(--danger); }
-  .ad-work .ad-say { color: var(--ink); }
-  .ad-clock { font-variant-numeric: tabular-nums; }
-  .ad-change { margin-top: var(--space-6); padding: 0; border: 0; background: none; color: var(--ink-muted); font: inherit; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
-  .ad-work .ad-found { margin-top: var(--space-8); padding-bottom: var(--space-2); border-bottom: 1px solid var(--line-strong); }
-  .ad-item { display: grid; grid-template-columns: minmax(140px, 1fr) minmax(0, 1.4fr) minmax(0, 1fr) auto; gap: var(--space-4); align-items: end; padding: var(--space-3) 0; border-bottom: 1px solid var(--line); }
-  .ad-item p { margin: 0; align-self: center; font-size: 14px; }
-  @media (max-width: 860px) { .ad, .ad-item { grid-template-columns: 1fr; } }
+  .ad-say { margin: 0; font-size: 13px; line-height: 20px; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+  .ad-item { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: var(--space-3); align-items: end; padding-top: var(--space-4); border-top: 1px solid var(--line); }
+  .ad-item p { grid-column: 1 / -1; margin: 0; font-size: 14px; }
+  @media (max-width: 640px) { .ad-two, .ad-item { grid-template-columns: 1fr; } }
 </style>

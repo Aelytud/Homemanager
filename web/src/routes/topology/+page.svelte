@@ -428,7 +428,7 @@
 
         {#snippet actions()}
           {#if sel.kind === 'bridge'}
-            <Button size="sm" variant="secondary" href="/settings?tab=integrations">
+            <Button size="sm" variant="secondary" href="/integrations">
               Bridge settings
             </Button>
           {:else if sel.kind === 'device'}

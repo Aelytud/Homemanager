@@ -30,8 +30,10 @@ export class ConnectionForm {
     const text = (v: unknown, fallback = '') => (typeof v === 'string' || typeof v === 'number' ? String(v) : fallback);
     this.id = bridge.id;
     this.enabled = rec?.enabled ?? bridge.enabled;
-    this.url = rec?.endpoint ?? bridge.endpoint;
-    this.host = text(bridge.id === 'zigbee_mqtt' ? c.broker_host : c.host);
+    // The built-in address is the server itself, where nothing of this runs: ask instead.
+    const own = (v: string): string => (/127\.0\.0\.1|localhost/.test(v) ? '' : v);
+    this.url = own(rec?.endpoint ?? bridge.endpoint);
+    this.host = own(text(bridge.id === 'zigbee_mqtt' ? c.broker_host : c.host));
     this.port = text(bridge.id === 'zigbee_mqtt' ? c.broker_port : c.port, bridge.id === 'nut' ? '3493' : '1883');
     this.topic = text(c.base_topic, 'zigbee2mqtt');
     this.prefix = text(c.ha_discovery_prefix, 'homeassistant');
@@ -90,6 +92,24 @@ export class ConnectionForm {
     const url = this.url.trim();
     return { enabled, endpoint: url, config: { enabled, ws_url: url } };
   }
+}
+
+/** What can be integrated, in the order people have it. */
+export const INTEGRATIONS = [
+  { id: 'zigbee_mqtt', name: 'Zigbee', what: 'Bulbs, plugs, buttons and sensors from IKEA, Hue, Aqara and others', via: 'The Zigbee antenna is run by Zigbee2MQTT. Homemanager reads it through its MQTT broker.' },
+  { id: 'nut', name: 'UPS or rack battery', what: 'A UPS or NAS that shares its state over NUT', via: 'Only the address is needed; the UPS shows up by itself.' },
+  { id: 'esphome', name: 'ESPHome board', what: 'ESP32 and ESP8266 boards in the Wi-Fi', via: 'The board must already run ESPHome and be in the network. Its name in ESPHome is also its address.' },
+  { id: 'matter', name: 'Matter or Thread', what: 'Devices with a Matter logo and an 11-digit code', via: 'Matter devices are reached through a Matter server (python-matter-server).' },
+  { id: 'zwave', name: 'Z-Wave', what: 'Mostly locks, blinds and wall switches', via: 'The Z-Wave antenna is run by Z-Wave JS UI. Its WebSocket server must be switched on.' }
+] as const;
+export type IntegrationId = (typeof INTEGRATIONS)[number]['id'];
+
+/** State of an integration in one word or two. */
+export function connectionState(b: BridgeItem): { word: string; tone?: 'success' | 'danger' | 'info' } {
+  if (b.id === 'esphome' && b.deviceCount === 0 && b.status !== 'offline') return { word: 'No boards yet' };
+  if (b.status === 'online') return { word: 'Connected', tone: 'success' };
+  if (b.status === 'pairing') return { word: 'Connecting', tone: 'info' };
+  return { word: 'Not connected', tone: 'danger' };
 }
 
 /** What went wrong with a connection, in words a person can act on. */

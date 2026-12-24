@@ -89,7 +89,7 @@
           time: Date.parse(b.lastUpdated) || Date.now(),
           tone: b.status === 'offline' ? 'danger' : 'warning',
           status: b.status,
-          href: '/settings?tab=integrations'
+          href: '/integrations'
         });
       }
     }
@@ -204,7 +204,18 @@
         href: '/devices',
         icon: 'lightbulb' as const,
         count: overview?.summary?.devices,
-        active: p.startsWith('/devices')
+        active: p.startsWith('/devices') && p !== '/devices/add'
+      });
+    }
+    if (session.can('bridges.manage') && session.can('devices.manage')) {
+      controlItems.push({ label: 'Add device', href: '/devices/add', icon: 'plus' as const, active: p === '/devices/add' });
+    }
+    if (session.can('bridges.read')) {
+      controlItems.push({
+        label: 'Integrations',
+        href: '/integrations',
+        icon: 'plug' as const,
+        active: p.startsWith('/integrations')
       });
     }
     if (session.can('automations.read')) {
