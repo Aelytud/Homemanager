@@ -27,6 +27,7 @@
   const on = $derived(isOn(entity));
   const area = $derived(showArea ? (getAreas().find((a) => a.id === entity.areaId)?.name ?? '') : '');
   const hue = $derived(typeof entity.attributes.hue === 'number' ? entity.attributes.hue : null);
+  const value = $derived(dimmable ? (on ? `${entityBrightness(entity)} %` : 'Off') : `now ${entityCurrentTemp(entity)?.toFixed(1) ?? '?'}°`);
   const unavailable = $derived(entity.state === 'unavailable');
 </script>
 
@@ -38,8 +39,7 @@
       {:else}
         <span class="dt-ic is-heat" class:is-on={entity.attributes.action === 'Heating'}><Icon name={entityIcon(entity)} size={compact ? 18 : 22} /></span>
       {/if}
-      <span class="dt-name"><strong>{entity.name}</strong>{#if area}<em>{area}</em>{/if}</span>
-      <span class="dt-val">{dimmable ? (on ? `${entityBrightness(entity)} %` : 'Off') : `now ${entityCurrentTemp(entity)?.toFixed(1) ?? '?'}°`}</span>
+      <span class="dt-name"><strong>{entity.name}</strong><em>{[area, value].filter(Boolean).join(', ')}</em></span>
     </div>
     <div class="dt-ctl">{#if dimmable}<DimBar {entity} height={compact ? 36 : fill ? undefined : 56} />{:else}<TempStepper {entity} size={compact ? 40 : 64} />{/if}</div>
   </div>
@@ -100,10 +100,9 @@
   .dt.is-compact .dt-ic { width: 36px; height: 36px; }
   .dt.is-compact .dt-name { margin-top: var(--space-2); }
   .dt.is-compact.is-wide .dt-name { margin-top: 0; }
-  .dt.is-compact .dt-state, .dt.is-compact .dt-val { font-size: 13px; }
+  .dt.is-compact .dt-state { font-size: 13px; }
   .dt.is-compact .dt-reading { font-size: 18px; }
   .dt-ctl { display: flex; flex: 1; align-items: center; width: 100%; min-height: 0; }
   .dt.is-fill .dt-ctl { align-items: stretch; }
   .dt-head { display: flex; align-items: center; gap: var(--space-3); width: 100%; }
-  .dt-val { font-size: 15px; color: var(--ink-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 </style>

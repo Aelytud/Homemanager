@@ -265,8 +265,11 @@
     <PageHeader
       breadcrumbs={[{ label: 'Automation & devices' }]}
       title="Devices"
-      description="Everything paired with the home: where it is, how it is connected and whether it answers. Switch things on the Home page."
-    />
+    >
+      {#snippet actions()}
+        {#if canManageDevices && session.can('bridges.manage')}<Button variant="primary" icon="plus" href="/devices/add">Add device</Button>{/if}
+      {/snippet}
+    </PageHeader>
   {/snippet}
 
   <FilterBar
@@ -282,7 +285,7 @@
       <Button size="sm" disabled={!canControl} onclick={() => void bulk(true)}>Turn on</Button>
       <Button size="sm" disabled={!canControl} onclick={() => void bulk(false)}>Turn off</Button>
     {/snippet}
-    {#snippet empty()}No device matches these filters.{/snippet}
+    {#snippet empty()}{entities.length ? 'No device matches these filters.' : 'No devices yet.'}{/snippet}
   </Table>
 
   {#snippet inspector()}

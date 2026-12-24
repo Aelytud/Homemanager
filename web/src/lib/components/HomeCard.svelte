@@ -27,9 +27,10 @@
    * one tap per action, a room opens into a full sheet. The same card renders in the app
    * and on the display; only the surrounding colours and sizes differ.
    */
-  import { Button, CodeEditor, Dialog, EnergyFlowDiagram, Icon, Switch } from '@aelytud/kronos-ui';
+  import { Button, CodeEditor, Dialog, Icon, Switch } from '@aelytud/kronos-ui';
   import { getContext } from 'svelte';
   import CustomCard from './CustomCard.svelte';
+  import EnergyBalance from './EnergyBalance.svelte';
   import TrendChart from './TrendChart.svelte';
   import { api } from '$lib/api/client.js';
   import { entityIcon, formatRunDetail, formatRunStatus, isControllable, isRunError, stateText } from '$lib/entity.js';
@@ -237,17 +238,10 @@
     {@render head(card.title, energy && metered ? `${(energy.flow.homeW / 1000).toFixed(2)} kW now` : undefined, '/energy')}
     {#if energy && metered}
       <div class="hc-grow">
-        <EnergyFlowDiagram
-          solarW={energy.flow.solarW}
-          homeW={energy.flow.homeW}
-          gridImportW={energy.flow.gridImportW}
-          gridExportW={energy.flow.gridExportW}
-          batteryChargeW={energy.flow.batteryChargeW}
-          batteryDischargeW={energy.flow.batteryDischargeW}
-          batterySocPct={energy.flow.batterySocPct}
-          hasBattery={energy.flow.hasBattery}
-          compact={h < 5}
-        />
+        <EnergyBalance flow={energy.flow} devices={energy.byDevice} />
+        {#if h >= 4 && energy.flow.batteries.length}
+          <p class="hc-batteries">{energy.flow.batteries.filter((b) => b.socPct !== null).map((b) => `${b.name} ${Math.round(b.socPct ?? 0)} %`).join(', ')}</p>
+        {/if}
       </div>
     {:else}
       {@render empty('No power meter yet', 'Connect a meter, a smart plug or your inverter and the flow shows up here.', '/energy', 'How to connect one')}
@@ -402,6 +396,7 @@
   .hc-code-frame { display: flex; flex: 1; min-height: 240px; padding: var(--space-4); border-radius: 16px; background: var(--tile-bg, var(--bg-100)); box-shadow: inset 0 0 0 1px var(--line); }
   .hc-grow { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: safe center; }
   .hc-grow > :global(*) { width: 100%; }
+  .hc-batteries { margin: var(--space-4) 0 0; font-size: 14px; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
   .hc-empty { margin: 0; color: var(--ink-muted); font-size: 14px; }
 
 
