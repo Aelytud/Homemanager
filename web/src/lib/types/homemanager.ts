@@ -25,6 +25,8 @@ export interface InstanceInfo {
   subtitle: string;
   timezone?: string;
   storage: string;
+  /** Who can lay out dashboards besides the built-in rules. */
+  ai?: 'none' | 'anthropic' | 'ollama';
 }
 
 export interface ApiTokenItem {
@@ -317,10 +319,18 @@ export function toTimelineItems(entries: TimelineEntry[]): TimelineItem[] {
   }));
 }
 
+/** The server writes UTC; people read their own clock. */
+function localTime(l: LogLineItem): string {
+  const d = new Date(l.timestamp);
+  const two = (n: number) => String(n).padStart(2, '0');
+  return Number.isNaN(d.getTime()) ? l.time : `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, '0')}`;
+}
+
 export function toLogLines(lines: LogLineItem[]): LogLine[] {
   return lines.map((l) => ({
     id: l.id,
-    time: l.time,
+    time: localTime(l),
+    at: Date.parse(l.timestamp) || undefined,
     level: l.level as LogLine['level'],
     source: l.source,
     msg: l.msg

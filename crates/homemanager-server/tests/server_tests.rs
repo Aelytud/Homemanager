@@ -982,3 +982,74 @@ async fn scoped_expiring_tokens_single_getters_batch_commands_and_openapi() {
     assert_eq!(status, StatusCode::OK, "{batch_resp}");
     assert_eq!(batch_resp["results"].as_array().unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn renaming_a_device_carries_over_and_a_dashboard_is_designed_from_it() {
+    let home = TempHome::new();
+    let (app, state) = app_with_state(&home).await;
+    let device = json!({
+        "id": "z2m_c993", "name": "Climate sensor", "areaId": null, "protocol": "zigbee",
+        "bridgeId": "zigbee_mqtt", "manufacturer": "Tuya", "model": "ZTH01", "swVersion": "",
+        "ieeeOrNodeId": "0xa4c138773a52c993", "status": "online", "lqi": null, "batteryPct": null,
+        "lastSeen": "2026-01-01T00:00:00Z", "metadata": { "is_new": true }
+    });
+    let entity = json!({
+        "id": "sensor.climate_sensor_c993_temperature", "deviceId": "z2m_c993", "areaId": null,
+        "bridgeId": "zigbee_mqtt", "protocol": "zigbee", "name": "Climate sensor Temperature",
+        "domain": "sensor", "state": "21.5", "numericValue": 21.5, "unit": "°C", "attributes": {},
+        "lastChanged": "2026-01-01T00:00:00Z", "lastUpdated": "2026-01-01T00:00:00Z"
+    });
+    state
+        .registry
+        .upsert_device(serde_json::from_value(device).unwrap())
+        .await;
+    state
+        .registry
+        .upsert_entity(serde_json::from_value(entity).unwrap())
+        .await;
+    let area = state.registry.list_areas().await[0].id.clone();
+
+    let (status, body) = call(
+        &app,
+        request(
+            Method::PATCH,
+            "/api/v1/devices/z2m_c993",
+            &As::Admin,
+            Some(json!({ "name": "Bathroom", "areaId": area })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["device"]["metadata"]["is_new"], json!(false));
+    let entity = state
+        .registry
+        .get_entity("sensor.climate_sensor_c993_temperature")
+        .await
+        .unwrap();
+    assert_eq!(entity.name, "Bathroom Temperature");
+    assert_eq!(entity.area_id, Some(area));
+
+    let design = |body: Value| {
+        request(
+            Method::POST,
+            "/api/v1/dashboards/home/design",
+            &As::Admin,
+            Some(body),
+        )
+    };
+    let (status, body) = call(&app, design(json!({ "focus": "climate" }))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["source"], "rules");
+    assert!(body["widgets"].to_string().contains("c993_temperature"));
+    // Without a configured AI the wish for one is refused, not silently ignored.
+    let (status, _) = call(&app, design(json!({ "ai": true }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let scan = request(
+        Method::POST,
+        "/api/v1/discovery/scan",
+        &As::Admin,
+        Some(json!({ "networks": ["8.8.8.0/24"] })),
+    );
+    assert!(call(&app, scan).await.0.is_client_error());
+}

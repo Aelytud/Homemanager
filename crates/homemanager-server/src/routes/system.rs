@@ -39,6 +39,7 @@ pub async fn instance(_user: Principal, State(state): State<AppState>) -> Json<V
         "subtitle": state.config.instance.subtitle,
         "timezone": state.config.instance.timezone,
         "storage": state.store.backend_name(),
+        "ai": state.config.ai.provider,
     }))
 }
 
@@ -238,6 +239,6 @@ pub async fn logs(
 ) -> Result<Json<Value>, ApiError> {
     user.require_permission(PERM_LOGS_READ)
         .map_err(|e| ApiError::forbidden(e.to_string()))?;
-    let lines = state.registry.list_logs(q.limit.min(500)).await;
+    let lines = state.registry.list_logs(q.limit.min(2000)).await;
     Ok(Json(json!({ "lines": lines })))
 }

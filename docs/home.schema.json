@@ -6,112 +6,37 @@
   "properties": {
     "areas": {
       "type": "array",
-      "default": [],
       "items": {
         "$ref": "#/$defs/Area"
-      }
+      },
+      "default": []
     },
     "automations": {
       "type": "array",
-      "default": [],
       "items": {
         "$ref": "#/$defs/AutomationDef"
-      }
+      },
+      "default": []
     },
     "scenes": {
       "type": "array",
-      "default": [],
       "items": {
         "$ref": "#/$defs/SceneDef"
-      }
+      },
+      "default": []
     }
   },
   "additionalProperties": false,
   "$defs": {
-    "ActionDef": {
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "action": {
-              "type": "string"
-            },
-            "entity_id": {
-              "type": "string"
-            },
-            "params": {
-              "default": null
-            },
-            "type": {
-              "type": "string",
-              "const": "call_service"
-            }
-          },
-          "required": [
-            "type",
-            "entity_id",
-            "action"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "scene_id": {
-              "type": "string"
-            },
-            "type": {
-              "type": "string",
-              "const": "activate_scene"
-            }
-          },
-          "required": [
-            "type",
-            "scene_id"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "seconds": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
-            },
-            "type": {
-              "type": "string",
-              "const": "delay"
-            }
-          },
-          "required": [
-            "type",
-            "seconds"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "level": {
-              "type": "string"
-            },
-            "message": {
-              "type": "string"
-            },
-            "type": {
-              "type": "string",
-              "const": "log"
-            }
-          },
-          "required": [
-            "type",
-            "level",
-            "message"
-          ]
-        }
-      ]
-    },
     "Area": {
       "type": "object",
       "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
         "floor": {
           "type": "string"
         },
@@ -121,12 +46,6 @@
             "null"
           ],
           "default": null
-        },
-        "id": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
         }
       },
       "required": [
@@ -138,19 +57,11 @@
     "AutomationDef": {
       "type": "object",
       "properties": {
-        "actions": {
-          "type": "array",
-          "default": [],
-          "items": {
-            "$ref": "#/$defs/ActionDef"
-          }
+        "id": {
+          "type": "string"
         },
-        "conditions": {
-          "type": "array",
-          "default": [],
-          "items": {
-            "$ref": "#/$defs/ConditionDef"
-          }
+        "name": {
+          "type": "string"
         },
         "description": {
           "type": "string",
@@ -160,143 +71,31 @@
           "type": "boolean",
           "default": true
         },
-        "id": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
         "triggers": {
           "type": "array",
-          "default": [],
           "items": {
             "$ref": "#/$defs/TriggerDef"
-          }
-        }
-      },
-      "required": [
-        "id",
-        "name"
-      ]
-    },
-    "ConditionDef": {
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "entity_id": {
-              "type": "string"
-            },
-            "is": {
-              "type": "string"
-            },
-            "type": {
-              "type": "string",
-              "const": "state"
-            }
           },
-          "required": [
-            "type",
-            "entity_id",
-            "is"
-          ]
+          "default": []
         },
-        {
-          "type": "object",
-          "properties": {
-            "above": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "format": "double",
-              "default": null
-            },
-            "below": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "format": "double",
-              "default": null
-            },
-            "entity_id": {
-              "type": "string"
-            },
-            "type": {
-              "type": "string",
-              "const": "numeric_state"
-            }
-          },
-          "required": [
-            "type",
-            "entity_id"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "after": {
-              "type": "string"
-            },
-            "before": {
-              "type": "string"
-            },
-            "type": {
-              "type": "string",
-              "const": "time_range"
-            }
-          },
-          "required": [
-            "type",
-            "after",
-            "before"
-          ]
-        }
-      ]
-    },
-    "SceneDef": {
-      "type": "object",
-      "properties": {
-        "description": {
-          "type": "string",
-          "default": ""
-        },
-        "entities": {
+        "conditions": {
           "type": "array",
-          "default": [],
           "items": {
-            "$ref": "#/$defs/SceneEntityTarget"
-          }
+            "$ref": "#/$defs/ConditionDef"
+          },
+          "default": []
         },
-        "id": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ActionDef"
+          },
+          "default": []
         }
       },
       "required": [
         "id",
         "name"
-      ]
-    },
-    "SceneEntityTarget": {
-      "type": "object",
-      "properties": {
-        "action": {
-          "type": "string"
-        },
-        "entity_id": {
-          "type": "string"
-        },
-        "params": {
-          "default": null
-        }
-      },
-      "required": [
-        "entity_id",
-        "action"
       ]
     },
     "TriggerDef": {
@@ -304,6 +103,10 @@
         {
           "type": "object",
           "properties": {
+            "type": {
+              "type": "string",
+              "const": "state"
+            },
             "entity_id": {
               "type": "string"
             },
@@ -316,10 +119,6 @@
             },
             "to": {
               "type": "string"
-            },
-            "type": {
-              "type": "string",
-              "const": "state"
             }
           },
           "required": [
@@ -331,6 +130,13 @@
         {
           "type": "object",
           "properties": {
+            "type": {
+              "type": "string",
+              "const": "numeric_state"
+            },
+            "entity_id": {
+              "type": "string"
+            },
             "above": {
               "type": [
                 "number",
@@ -346,13 +152,6 @@
               ],
               "format": "double",
               "default": null
-            },
-            "entity_id": {
-              "type": "string"
-            },
-            "type": {
-              "type": "string",
-              "const": "numeric_state"
             }
           },
           "required": [
@@ -363,12 +162,12 @@
         {
           "type": "object",
           "properties": {
-            "at": {
-              "type": "string"
-            },
             "type": {
               "type": "string",
               "const": "time"
+            },
+            "at": {
+              "type": "string"
             }
           },
           "required": [
@@ -379,15 +178,15 @@
         {
           "type": "object",
           "properties": {
+            "type": {
+              "type": "string",
+              "const": "event"
+            },
             "event_type": {
               "type": "string"
             },
             "match": {
               "default": null
-            },
-            "type": {
-              "type": "string",
-              "const": "event"
             }
           },
           "required": [
@@ -395,6 +194,207 @@
             "event_type"
           ]
         }
+      ]
+    },
+    "ConditionDef": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "state"
+            },
+            "entity_id": {
+              "type": "string"
+            },
+            "is": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "entity_id",
+            "is"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "numeric_state"
+            },
+            "entity_id": {
+              "type": "string"
+            },
+            "above": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "default": null
+            },
+            "below": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "default": null
+            }
+          },
+          "required": [
+            "type",
+            "entity_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "time_range"
+            },
+            "after": {
+              "type": "string"
+            },
+            "before": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "after",
+            "before"
+          ]
+        }
+      ]
+    },
+    "ActionDef": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "call_service"
+            },
+            "entity_id": {
+              "type": "string"
+            },
+            "action": {
+              "type": "string"
+            },
+            "params": {
+              "default": null
+            }
+          },
+          "required": [
+            "type",
+            "entity_id",
+            "action"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "activate_scene"
+            },
+            "scene_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "scene_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "delay"
+            },
+            "seconds": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "type",
+            "seconds"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "log"
+            },
+            "level": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "level",
+            "message"
+          ]
+        }
+      ]
+    },
+    "SceneDef": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string",
+          "default": ""
+        },
+        "entities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SceneEntityTarget"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ]
+    },
+    "SceneEntityTarget": {
+      "type": "object",
+      "properties": {
+        "entity_id": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        },
+        "params": {
+          "default": null
+        }
+      },
+      "required": [
+        "entity_id",
+        "action"
       ]
     }
   }

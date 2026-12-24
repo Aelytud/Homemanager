@@ -32,6 +32,13 @@ export const homeApi = {
   resetDashboard(id: string): Promise<DashboardLayoutResponse> {
     return api.post<DashboardLayoutResponse>(`/api/v1/dashboards/${encodeURIComponent(id)}/reset`, {});
   },
+  /** Proposes cards; nothing is saved. */
+  designDashboard(
+    id: string,
+    body: { focus: 'everyday' | 'climate' | 'energy' | 'display'; wish: string; ai: boolean }
+  ): Promise<{ widgets: DashboardWidgetDto[]; note: string; source: 'rules' | 'ai' }> {
+    return api.post(`/api/v1/dashboards/${encodeURIComponent(id)}/design`, body);
+  },
   deleteDashboard(id: string): Promise<void> {
     return api.delete<void>(`/api/v1/dashboards/${encodeURIComponent(id)}`);
   },

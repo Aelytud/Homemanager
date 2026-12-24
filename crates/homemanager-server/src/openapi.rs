@@ -163,6 +163,75 @@ fn core_and_token_paths() -> Value {
                 "responses": { "200": { "description": "Overview payload" } }
             }
         },
+        "/api/v1/dashboards/{id}/design": {
+            "post": {
+                "tags": ["Dashboards"],
+                "operationId": "designDashboard",
+                "summary": "Propose cards for a dashboard from the devices of the home; nothing is saved",
+                "x-required-permissions": ["home.dashboard.edit"],
+                "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+                "requestBody": {
+                    "required": true,
+                    "content": { "application/json": { "schema": {
+                        "type": "object",
+                        "properties": {
+                            "focus": { "type": "string", "enum": ["everyday", "climate", "energy", "display"], "default": "everyday" },
+                            "wish": { "type": "string", "maxLength": 500 },
+                            "ai": { "type": "boolean", "default": false }
+                        }
+                    } } }
+                },
+                "responses": { "200": { "description": "Proposed widgets, a note and the source (rules or ai)" } }
+            }
+        },
+        "/api/v1/discovery": {
+            "get": {
+                "tags": ["Bridges"],
+                "operationId": "listDiscovered",
+                "summary": "Boards and services found in the network that are not connected yet",
+                "x-required-permissions": ["bridges.read"],
+                "responses": { "200": { "description": "Found items, search state and suggested networks" } }
+            }
+        },
+        "/api/v1/discovery/scan": {
+            "post": {
+                "tags": ["Bridges"],
+                "operationId": "scanNetwork",
+                "summary": "Search private networks for boards and services",
+                "x-required-permissions": ["bridges.manage"],
+                "requestBody": {
+                    "required": true,
+                    "content": { "application/json": { "schema": {
+                        "type": "object",
+                        "properties": { "networks": { "type": "array", "items": { "type": "string" } } }
+                    } } }
+                },
+                "responses": { "200": { "description": "The search has started" } }
+            }
+        },
+        "/api/v1/discovery/{id}/add": {
+            "post": {
+                "tags": ["Bridges"],
+                "operationId": "addDiscovered",
+                "summary": "Connect something that was found",
+                "x-required-permissions": ["bridges.manage"],
+                "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+                "requestBody": {
+                    "required": true,
+                    "content": { "application/json": { "schema": {
+                        "type": "object",
+                        "properties": {
+                            "name": { "type": "string" },
+                            "areaId": { "type": "string" },
+                            "username": { "type": "string" },
+                            "password": { "type": "string" },
+                            "key": { "type": "string", "description": "API encryption key of an ESPHome board" }
+                        }
+                    } } }
+                },
+                "responses": { "200": { "description": "State of the bridge that took it" } }
+            }
+        },
         "/api/v1/logs": {
             "get": {
                 "tags": ["System"],

@@ -7,12 +7,14 @@
   import { onDestroy, untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { Button, Callout, ChoiceGrid, Icon, Input, Select, Steps, errorMessage, pushToast } from '@aelytud/kronos-ui';
+  import { Button, Callout, ChoiceGrid, Icon, Input, Select, Steps, errorMessage } from '@aelytud/kronos-ui';
+  import FoundDevices from '$lib/components/FoundDevices.svelte';
+  import { discovery } from '$lib/state/discovery.svelte.js';
   import ConnectionFields from '$lib/components/ConnectionFields.svelte';
   import { homeApi } from '$lib/api/homemanager.js';
   import { ConnectionForm, INTEGRATIONS, connectionProblem, connectionState, slug, type IntegrationId } from '$lib/connection.svelte.js';
   import { session } from '$lib/state/session.svelte.js';
-  import { getAreas, getBridges, getDevices, refreshAll, saveBridgeConfig, startPairing, updateDevice } from '$lib/state/home.svelte.js';
+  import { getAreas, getBridges, getDevices, refreshAll, saveBridgeConfig, startPairing } from '$lib/state/home.svelte.js';
   import type { BridgeConfigItem } from '$lib/types/homemanager.js';
 
   const kinds = $derived(
@@ -120,33 +122,30 @@
   const clock = $derived(`${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`);
   const found = $derived(getDevices().filter((d) => d.bridgeId === (bridge?.id ?? '') && !known.has(d.id)));
 
-  // --- ESPHome: the board is its own address, there is no search ------------------------------
-  let board = $state({ name: '', host: '', password: '', area: '' });
-  async function addBoard(): Promise<void> {
-    form.nodes = [...form.nodes, { id: slug(board.name), name: board.name, host: board.host, port: '6053', password: board.password, area_id: board.area }];
-    await connect();
-    if (failure) form.nodes = form.nodes.slice(0, -1);
-    else board = { name: '', host: '', password: '', area: '' };
-  }
-
-  // --- Name and room of what was found --------------------------------------------------------
-  const rooms = $derived([{ value: '', label: 'No room yet' }, ...getAreas().map((a) => ({ value: a.id, label: a.name }))]);
-  let drafts = $state<Record<string, { name: string; area: string }>>({});
-  let saved = $state<Record<string, boolean>>({});
-  $effect(() => {
-    for (const d of found) if (!untrack(() => drafts[d.id])) drafts[d.id] = { name: d.name, area: d.areaId ?? '' };
-  });
-  async function saveFound(id: string): Promise<void> {
-    const d = drafts[id];
-    if (!d) return;
+  // --- Network ---------------------------------------------------------------------------------
+  let networks = $state<string | null>(null);
+  let lookError = $state<string | null>(null);
+  const networkText = $derived(networks ?? discovery.networks.join(', '));
+  async function look(): Promise<void> {
+    lookError = null;
+    discovery.showAll();
     try {
-      await updateDevice(id, { name: d.name.trim(), areaId: d.area || null });
-      saved[id] = true;
+      await discovery.scan(networkText.split(/[\s,]+/).filter(Boolean));
     } catch (e) {
-      pushToast({ title: errorMessage(e), tone: 'danger' });
+      lookError = errorMessage(e);
     }
   }
 
+  // --- ESPHome: the board is its own address, there is no search ------------------------------
+  let board = $state({ name: '', host: '', key: '', area: '' });
+  async function addBoard(): Promise<void> {
+    form.nodes = [...form.nodes, { id: slug(board.name), name: board.name, host: board.host, port: '6053', password: '', encryption_key: board.key, area_id: board.area }];
+    await connect();
+    if (failure) form.nodes = form.nodes.slice(0, -1);
+    else board = { name: '', host: '', key: '', area: '' };
+  }
+
+  const rooms = $derived([{ value: '', label: 'No room yet' }, ...getAreas().map((a) => ({ value: a.id, label: a.name }))]);
   const HOWTO: Partial<Record<IntegrationId, string>> = {
     zigbee_mqtt: 'Hold the device close to the antenna and put it into pairing mode. Usually that means holding its button for five to ten seconds, or switching a bulb off and on six times.',
     zwave: 'Start the inclusion on the device, usually by pressing its button three times.'
@@ -156,20 +155,6 @@
   const step = $derived(!kind ? 0 : connected && kindId !== 'esphome' ? 2 : 1);
   const steps = $derived([{ label: 'What is it' }, { label: kindId === 'esphome' ? 'Address' : 'Connect' }, { label: kindId === 'nut' ? 'Done' : 'Add device' }]);
 </script>
-
-{#snippet foundList()}
-  {#each found as d (d.id)}
-    {@const draft = drafts[d.id]}
-    {#if draft}
-      <form class="ad-item" onsubmit={(e) => { e.preventDefault(); void saveFound(d.id); }}>
-        <p>{[d.manufacturer, d.model].filter((x) => x && x !== 'Unknown').join(' ') || d.ieeeOrNodeId}</p>
-        <Input label="Name" bind:value={draft.name} required oninput={() => (saved[d.id] = false)} />
-        <Select label="Room" options={rooms} bind:value={draft.area} onchange={() => (saved[d.id] = false)} />
-        <Button type="submit" variant="secondary" disabled={saved[d.id] || !draft.name.trim()}>{saved[d.id] ? 'Saved' : 'Save'}</Button>
-      </form>
-    {/if}
-  {/each}
-{/snippet}
 
 <div class="u-main-col">
   <div class="u-flow">
@@ -182,8 +167,14 @@
       <section class="u-flow-card" aria-labelledby="ad-title">
         <header class="u-flow-head">
           <h1 id="ad-title" class="u-flow-title">Add a device</h1>
-          <p class="u-flow-lede">Pick how it connects. The box or the manual shows the logo.</p>
+          <p class="u-flow-lede">Homemanager looks for boards, brokers and servers in your network. Or pick how the device connects.</p>
         </header>
+        <form class="ad-look" onsubmit={(e) => { e.preventDefault(); void look(); }}>
+          <Input label="Network" value={networkText} oninput={(e: Event) => (networks = (e.currentTarget as HTMLInputElement).value)} placeholder="192.168.1.0/24" error={lookError ?? undefined} />
+          <Button type="submit" variant="secondary" loading={discovery.scanning}>Search network</Button>
+        </form>
+        <FoundDevices />
+        {#if !discovery.scanning && discovery.lastScan && !discovery.visible.length}<p class="ad-say" role="status">Nothing new found in this network.</p>{/if}
         <ChoiceGrid columns={1} items={kinds} bind:value={chosen} searchPlaceholder="Find a brand, e.g. IKEA" onconfirm={(id) => void goto(`/devices/add?kind=${id}`)} />
         <footer class="u-flow-foot">
           <a class="u-flow-link" href="/devices">Cancel</a>
@@ -200,10 +191,10 @@
             <Select label="Room" options={rooms} bind:value={board.area} />
           </div>
           <Input label="Address" bind:value={board.host} required placeholder="hallway-sensor.lan" />
-          <Input label="API password" optional type="password" bind:value={board.password} autocomplete="new-password" />
+          <Input label="Encryption key" optional bind:value={board.key} autocomplete="off" hint="In the YAML of the board under api, encryption, key" />
         </div>
         {#if failure}<Callout tone="danger" word="Not added">{failure}</Callout>{/if}
-        {@render foundList()}
+        <FoundDevices bridge={kindId} network={false} />
         <footer class="u-flow-foot">
           <Button variant="ghost" icon="chevron-left" href="/devices/add">Back</Button>
           <span class="u-flow-foot-spacer"></span>
@@ -233,7 +224,7 @@
         </header>
         {#if kindId === 'matter'}<Input label="Pairing code" bind:value={code} required placeholder="3497 011 2332" />{/if}
         {#if failure}<Callout tone="danger" word="Not found">{failure}</Callout>{/if}
-        {@render foundList()}
+        <FoundDevices bridge={kindId} network={false} />
         <footer class="u-flow-foot">
           <Button variant="ghost" icon="chevron-left" href="/devices/add">Back</Button>
           <span class="u-flow-foot-spacer"></span>
@@ -253,7 +244,7 @@
   .ad-form { display: flex; flex-direction: column; gap: var(--space-4); }
   .ad-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
   .ad-say { margin: 0; font-size: 13px; line-height: 20px; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
-  .ad-item { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: var(--space-3); align-items: end; padding-top: var(--space-4); border-top: 1px solid var(--line); }
-  .ad-item p { grid-column: 1 / -1; margin: 0; font-size: 14px; }
-  @media (max-width: 640px) { .ad-two, .ad-item { grid-template-columns: 1fr; } }
+  .ad-look { display: flex; align-items: flex-end; gap: var(--space-3); }
+  .ad-look > :global(:first-child) { flex: 1; min-width: 0; }
+  @media (max-width: 640px) { .ad-two { grid-template-columns: 1fr; } }
 </style>

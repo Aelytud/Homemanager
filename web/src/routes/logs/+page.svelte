@@ -10,10 +10,10 @@
   <PageHeader
     breadcrumbs={[{ label: 'System' }]}
     title="Event logs"
-    description="Live stream from the Rust EventBus, protocol bridges, and YAML automation engine."
+    description="What devices, connections and automations did, as it happens."
   />
   <div class="u-main-body lg-body">
-    <LogView lines={logs} height="fill" />
+    <LogView lines={logs} height="fill" fileName="homemanager" />
   </div>
 </div>
 

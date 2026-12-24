@@ -107,6 +107,7 @@ export function formatRunDetail(detail: string): string {
 
 export function stateText(e: EntityItem): string {
   const cls = String(e.attributes.device_class ?? '');
+  if (e.state === 'unknown' && e.numericValue == null) return 'No reading yet';
   if (e.domain === 'binary_sensor') {
     if (cls.includes('door')) return e.state === 'on' ? 'Open' : 'Closed';
     if (cls === 'motion') return e.state === 'on' ? 'Motion' : 'Clear';
@@ -147,4 +148,40 @@ const POWER_UNITS = new Set(['W', 'kW', 'Wh', 'kWh']);
 /** True when something in the home measures power (a meter, a plug, an inverter). */
 export function hasPowerMeter(entities: { unit?: string | null }[]): boolean {
   return entities.some((e) => POWER_UNITS.has(e.unit ?? ''));
+}
+
+/** Readings about the device itself: signal, battery, supply voltage. */
+export function isDiagnostic(e: EntityItem): boolean {
+  return e.attributes.entity_category === 'diagnostic' || /_(linkquality|battery|voltage)$/.test(e.id);
+}
+
+/** What a reading is called next to its device: "Temperature", not "Bathroom Temperature". */
+export function readingLabel(e: EntityItem, deviceName: string): string {
+  const rest = e.name.startsWith(deviceName) ? e.name.slice(deviceName.length).trim() : e.name;
+  if (rest) return rest;
+  return { light: 'Light', switch: 'Switch', climate: 'Thermostat', cover: 'Blind', lock: 'Lock', fan: 'Fan' }[e.domain as string] ?? 'State';
+}
+
+const RANK = ['climate', 'lock', 'cover', 'light', 'fan', 'switch', 'binary_sensor', 'sensor', 'power'];
+/** The entity a device is about. */
+export function mainEntity(list: EntityItem[]): EntityItem | null {
+  const rank = (e: EntityItem) => RANK.indexOf(e.domain) + (isDiagnostic(e) ? 100 : 0);
+  return [...list].sort((a, b) => rank(a) - rank(b))[0] ?? null;
+}
+
+export function deviceIcon(list: EntityItem[]): IconName | RailIconName {
+  const main = mainEntity(list);
+  return main ? entityIcon(main) : 'broadcast';
+}
+
+/** The state of a device in a few words: "On, 45 W" or "21.5 °C, 48 %". */
+export function deviceSummary(list: EntityItem[]): string {
+  const main = mainEntity(list);
+  if (!main || isDiagnostic(main)) return '';
+  const readings = list.filter((e) => e !== main && ['sensor', 'power'].includes(e.domain) && !isDiagnostic(e) && e.numericValue != null);
+  // What people ask for first: warmth before humidity, watts before the meter.
+  const units = ['°C', '%', 'W', 'kW', 'ppm', 'lx'];
+  const order = (e: EntityItem) => (units.indexOf(e.unit ?? '') + units.length + 1) % (units.length + 1);
+  const all = main.domain === 'sensor' || main.domain === 'power' ? [main, ...readings].sort((a, b) => order(a) - order(b)) : [main, ...readings.sort((a, b) => order(a) - order(b))];
+  return all.slice(0, 3).map(stateText).filter((s) => s && s !== 'No reading yet').join(', ');
 }

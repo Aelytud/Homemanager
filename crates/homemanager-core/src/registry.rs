@@ -13,7 +13,7 @@ use crate::model::{
     LogEntry, Protocol, SceneDef, TimelineItem, TopologyGraph,
 };
 
-const MAX_LOGS: usize = 500;
+const MAX_LOGS: usize = 2000;
 const MAX_TIMELINE: usize = 50;
 const MAX_BRIDGE_TRANSITIONS: usize = 100;
 
@@ -122,12 +122,14 @@ impl StateRegistry {
     pub async fn upsert_entity(&self, entity: Entity) {
         let (changed, prev_state) = {
             let mut map = self.entities.write().await;
-            let prev = map
-                .get(&entity.id)
-                .map(|e| (e.state.clone(), e.numeric_value));
-            let changed = prev
-                .as_ref()
-                .is_none_or(|(s, n)| s != &entity.state || *n != entity.numeric_value);
+            let known = map.get(&entity.id);
+            let changed = known.is_none_or(|e| {
+                e.state != entity.state
+                    || e.numeric_value != entity.numeric_value
+                    || e.name != entity.name
+                    || e.area_id != entity.area_id
+            });
+            let prev = known.map(|e| (e.state.clone(), e.numeric_value));
             map.insert(entity.id.clone(), entity.clone());
             (changed, prev.map(|(s, _)| s))
         };
@@ -179,16 +181,19 @@ impl StateRegistry {
             (entry.clone(), prev, changed)
         };
 
-        if prev_state != updated.state {
+        // The first reading after a start is no change; signal and battery are for the curious.
+        if prev_state != updated.state && prev_state != "unknown" {
+            let diagnostic = crate::designer::is_diagnostic(&updated);
+            let unit = updated.unit.as_deref().map_or_default(|u| format!(" {u}"));
             self.append_log(
-                "info",
+                if diagnostic { "debug" } else { "info" },
                 source,
-                format!("{} changed {} -> {}", updated.id, prev_state, updated.state),
+                format!("{}: {prev_state} to {}{unit}", updated.name, updated.state),
             )
             .await;
             self.push_timeline(TimelineItem {
                 time: now.format("%H:%M").to_string(),
-                title: format!("{} -> {}", updated.name, updated.state),
+                title: format!("{} is {}", updated.name, updated.state),
                 actor: Some(source.to_string()),
                 detail: Some(updated.id.clone()),
                 meta: Some(updated.protocol.as_str().to_string()),
@@ -220,16 +225,28 @@ impl StateRegistry {
             .write()
             .await
             .insert(bridge.id.clone(), bridge.clone());
+        let changed;
         {
             let mut map = self.bridge_transitions.write().await;
             let entry = map.entry(bridge.id.clone()).or_default();
             let same_status = entry.back().is_some_and(|(_, st, _)| *st == bridge.status);
+            changed = !same_status;
             if !same_status {
                 if entry.len() >= MAX_BRIDGE_TRANSITIONS {
                     entry.pop_front();
                 }
                 entry.push_back((bridge.last_updated, bridge.status, bridge.detail.clone()));
             }
+        }
+        if changed && bridge.enabled {
+            let (level, what) = match bridge.status {
+                DeviceStatus::Online => ("info", "is connected"),
+                DeviceStatus::Pairing => ("info", "is connecting"),
+                DeviceStatus::Degraded => ("warn", "is unstable"),
+                DeviceStatus::Offline => ("warn", "is not connected"),
+            };
+            self.append_log(level, &bridge.id, format!("{} {what}", bridge.name))
+                .await;
         }
         self.bus.publish(HomemanagerEvent::BridgeStatus { bridge });
     }

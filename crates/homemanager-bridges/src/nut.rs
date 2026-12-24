@@ -122,10 +122,7 @@ impl NutBridge {
             last_seen: now,
             metadata: json!({ "nominalW": number(vars, "ups.realpower.nominal") }),
         };
-        ctx.registry.upsert_device(device.clone()).await;
-        if let Err(err) = ctx.store.upsert_device(&device).await {
-            warn!(device = %device.id, error = %err, "failed to persist UPS");
-        }
+        ctx.save_device(device.clone()).await;
 
         let readings = readings(vars);
         for r in &readings {
@@ -162,10 +159,7 @@ impl NutBridge {
                     .map_or(now, |e| e.last_changed),
                 last_updated: now,
             };
-            ctx.registry.upsert_entity(entity.clone()).await;
-            if let Err(err) = ctx.store.upsert_entity(&entity).await {
-                warn!(entity = %entity.id, error = %err, "failed to persist UPS reading");
-            }
+            ctx.save_entity(entity.clone()).await;
             // The load goes in at every poll: energy is integrated over these points.
             if changed || r.role == UPS_LOAD {
                 let point = HistoryPoint {

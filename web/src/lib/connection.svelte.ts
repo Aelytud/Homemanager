@@ -6,6 +6,9 @@ export interface EspNode {
   host: string;
   port: string;
   password: string;
+  encryption_key: string;
+  /** A secret is stored; the server never sends it. */
+  has_secret?: boolean;
   area_id: string;
 }
 
@@ -23,6 +26,8 @@ export class ConnectionForm {
   prefix = $state('homeassistant');
   username = $state('');
   password = $state('');
+  /** A password is stored; leaving the field empty keeps it. */
+  hasPassword = $state(false);
   nodes = $state<EspNode[]>([]);
 
   load(bridge: BridgeItem, rec: BridgeConfigItem | undefined): void {
@@ -39,12 +44,15 @@ export class ConnectionForm {
     this.prefix = text(c.ha_discovery_prefix, 'homeassistant');
     this.username = text(c.username);
     this.password = '';
+    this.hasPassword = c.has_password === true;
     this.nodes = (Array.isArray(c.nodes) ? (c.nodes as Record<string, unknown>[]) : []).map((n) => ({
       id: text(n.id),
       name: text(n.name),
       host: text(n.host),
       port: text(n.port, '6053'),
-      password: text(n.password),
+      password: '',
+      encryption_key: '',
+      has_secret: n.has_password === true || n.has_encryption_key === true,
       area_id: text(n.area_id)
     }));
   }
@@ -85,7 +93,8 @@ export class ConnectionForm {
         area_id: n.area_id || null,
         host: n.host.trim(),
         port: port(n.port, 6053),
-        password: n.password
+        password: n.password,
+        encryption_key: n.encryption_key.trim()
       }));
       return { enabled, endpoint: `${nodes.length} node(s)`, config: { enabled, nodes } };
     }
@@ -104,6 +113,8 @@ export const INTEGRATIONS = [
 ] as const;
 export type IntegrationId = (typeof INTEGRATIONS)[number]['id'];
 
+export const integrationName = (id: string): string => INTEGRATIONS.find((i) => i.id === id)?.name ?? id;
+
 /** State of an integration in one word or two. */
 export function connectionState(b: BridgeItem): { word: string; tone?: 'success' | 'danger' | 'info' } {
   if (b.id === 'esphome' && b.deviceCount === 0 && b.status !== 'offline') return { word: 'No boards yet' };
@@ -120,6 +131,7 @@ export function connectionProblem(b: BridgeItem): string {
   if (/refused/i.test(d)) return `The device answers, but nothing runs on ${where}. Check the port and that the service is started.`;
   if (/unreachable|no route/i.test(d)) return `There is no way to ${where}. Is it in another network or blocked by the firewall?`;
   if (/time.?out|elapsed/i.test(d)) return `${where} does not answer. Is it switched on and in the same network?`;
+  if (/encryption key/i.test(d)) return 'The board encrypts its connection. Enter its encryption key, in its YAML under api, encryption, key.';
   if (/auth|credential|password|login/i.test(d)) return `${where} refuses the user name or password.`;
   return d || `No connection to ${where}.`;
 }

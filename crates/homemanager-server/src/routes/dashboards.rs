@@ -5,8 +5,10 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use chrono::Utc;
 use serde::Deserialize;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
+use homemanager_core::designer::{Focus, Home, arrange, design};
 use homemanager_core::energy::{
     DashboardLayout, DashboardWidget, HOME_DASHBOARD_ID, default_home_dashboard,
 };
@@ -141,6 +143,63 @@ pub async fn create_dashboard(
         .await
         .map_err(ApiError::internal)?;
     Ok((StatusCode::CREATED, Json(saved)))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DesignBody {
+    pub focus: Focus,
+    /// Free text for the AI, e.g. "the office first, no automations".
+    pub wish: String,
+    /// Ask the configured AI instead of the built-in rules.
+    pub ai: bool,
+}
+
+/// Proposes cards for a dashboard. Nothing is saved; the person looks at it first.
+pub async fn design_dashboard(
+    user: Principal,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<DesignBody>,
+) -> Result<Json<Value>, ApiError> {
+    edit(&user)?;
+    one(&state, &user.subject, &id).await?;
+    let wish = body.wish.trim();
+    if wish.chars().count() > 500 {
+        return Err(
+            ApiError::validation("a wish has at most 500 characters").field("wish", "too long")
+        );
+    }
+    let areas = state.registry.list_areas().await;
+    let entities = state.registry.list_entities().await;
+    let scenes = state.registry.list_scenes().await;
+    let automations = state.registry.list_automations().await;
+    let home = Home {
+        areas: &areas,
+        entities: &entities,
+        scenes: &scenes,
+        automations: &automations,
+    };
+    let (cards, note, source) = if body.ai {
+        let (cards, note) = crate::ai::propose(&state.config.ai, &home, body.focus, wish)
+            .await
+            .map_err(|e| {
+                tracing::warn!(error = %e, "AI layout failed");
+                ApiError::bad_request(e.to_string())
+            })?;
+        (cards, note, "ai")
+    } else {
+        (design(&home, body.focus), String::new(), "rules")
+    };
+    let widgets = arrange(cards, &home);
+    if widgets.is_empty() {
+        return Err(ApiError::bad_request(
+            "there is nothing to show yet; add devices and rooms first",
+        ));
+    }
+    Ok(Json(
+        json!({ "widgets": widgets, "note": note, "source": source }),
+    ))
 }
 
 pub async fn get_dashboard(

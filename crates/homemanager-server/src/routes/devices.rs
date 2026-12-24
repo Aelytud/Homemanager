@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use homemanager_core::automation::CommandExecutor;
 use homemanager_core::model::{Area, EntityCommand, HistoryRange};
+use homemanager_core::naming;
 use homemanager_core::rbac::{
     PERM_DEVICES_CONTROL, PERM_DEVICES_MANAGE, PERM_DEVICES_READ, PERM_ENERGY_MANAGE,
 };
@@ -280,6 +281,7 @@ pub async fn update_device(
         .await
         .ok_or_else(|| ApiError::not_found(format!("device '{id}' not found")))?;
 
+    let before = device.clone();
     if let Some(ref name) = body.name {
         if name.trim().is_empty() {
             return Err(
@@ -292,12 +294,28 @@ pub async fn update_device(
         device.area_id = resolve_area_patch(&state, area_val).await?;
     }
 
+    // Only what was changed counts as a choice; the rest may still follow the bridge.
+    let renamed = before.name != device.name;
+    let moved = before.area_id != device.area_id;
+    naming::mark_device(&mut device, renamed, moved);
+
     state
         .store
         .upsert_device(&device)
         .await
         .map_err(ApiError::internal)?;
     state.registry.upsert_device(device.clone()).await;
+    // Its readings and switches carry the name and the room of the device.
+    for mut entity in state.registry.list_entities().await {
+        if entity.device_id == device.id && naming::follow_device(&mut entity, &before, &device) {
+            state
+                .store
+                .upsert_entity(&entity)
+                .await
+                .map_err(ApiError::internal)?;
+            state.registry.upsert_entity(entity).await;
+        }
+    }
     Ok(Json(json!({ "device": device })))
 }
 
@@ -376,10 +394,16 @@ pub async fn update_entity(
                 ApiError::validation("entity name must not be empty").field("name", "empty")
             );
         }
-        entity.name = name.trim().to_string();
+        let name = name.trim();
+        let renamed = entity.name != name;
+        naming::mark_entity(&mut entity, renamed, false);
+        entity.name = name.to_string();
     }
     if let Some(ref area_val) = body.area_id {
-        entity.area_id = resolve_area_patch(&state, area_val).await?;
+        let area = resolve_area_patch(&state, area_val).await?;
+        let moved = entity.area_id != area;
+        naming::mark_entity(&mut entity, false, moved);
+        entity.area_id = area;
     }
     if let Some(ref role_val) = body.energy_role {
         if !entity.attributes.is_object() {

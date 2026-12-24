@@ -93,7 +93,7 @@ export async function refreshAll(): Promise<void> {
     );
   }
   if (canLogs) {
-    tasks.push(api.get<{ lines: LogLineItem[] }>('/api/v1/logs?limit=250').then((r) => (logs = r.lines)));
+    tasks.push(api.get<{ lines: LogLineItem[] }>('/api/v1/logs?limit=2000').then((r) => (logs = r.lines)));
   }
   await Promise.allSettled(tasks);
 }
@@ -448,7 +448,7 @@ function openWs(): void {
       } else if (msg.type === 'scene_activated' && msg.sceneId) {
         lastScene = { id: msg.sceneId, at: Date.now() };
       } else if (msg.type === 'log_event' && msg.entry) {
-        logs = [...logs.slice(-249), msg.entry];
+        logs = [...logs.slice(-1999), msg.entry];
       } else if (msg.type === 'config_reloaded' || msg.type === 'lagged') {
         void refreshAll();
       }

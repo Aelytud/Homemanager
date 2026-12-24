@@ -1,5 +1,7 @@
+pub mod discovery;
 pub mod esphome;
 pub mod matter;
+pub mod noise;
 pub mod nut;
 pub mod zigbee_mqtt;
 pub mod zwave;
@@ -11,7 +13,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use chrono::Utc;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::RwLock;
 use tracing::warn;
 
@@ -23,12 +25,14 @@ use homemanager_core::config::{
 };
 use homemanager_core::energy::{EnergySample, live_flow};
 use homemanager_core::model::{
-    BridgeConfigRecord, BridgeInfo, Entity, EntityCommand, PairingRequest, PairingResponse,
+    BridgeConfigRecord, BridgeInfo, Device, Entity, EntityCommand, PairingRequest, PairingResponse,
     Protocol,
 };
+use homemanager_core::naming;
 use homemanager_core::registry::StateRegistry;
 use homemanager_db::StateStore;
 
+use self::discovery::{Discovery, Found, Needs};
 use self::esphome::EsphomeBridge;
 use self::matter::MatterBridge;
 use self::nut::NutBridge;
@@ -42,6 +46,37 @@ pub struct BridgeContext {
     pub shutdown: CancellationToken,
 }
 
+impl BridgeContext {
+    /// Saves a device as reported by a bridge. A name or room chosen by a person stays.
+    pub async fn save_device(&self, device: Device) -> Device {
+        let known = self.registry.get_device(&device.id).await;
+        let is_new = known.is_none();
+        let device = naming::adopt_device(known.as_ref(), device);
+        self.registry.upsert_device(device.clone()).await;
+        if let Err(err) = self.store.upsert_device(&device).await {
+            warn!(bridge = %device.bridge_id, device = %device.id, error = %err, "failed to persist device");
+        }
+        if is_new {
+            self.registry
+                .append_log("info", &device.bridge_id, format!("Found {}", device.name))
+                .await;
+        }
+        device
+    }
+
+    /// Saves an entity as reported by a bridge, under the name and in the room of its device.
+    pub async fn save_entity(&self, entity: Entity) -> Entity {
+        let known = self.registry.get_entity(&entity.id).await;
+        let device = self.registry.get_device(&entity.device_id).await;
+        let entity = naming::adopt_entity(known.as_ref(), device.as_ref(), entity);
+        self.registry.upsert_entity(entity.clone()).await;
+        if let Err(err) = self.store.upsert_entity(&entity).await {
+            warn!(bridge = %entity.bridge_id, entity = %entity.id, error = %err, "failed to persist entity");
+        }
+        entity
+    }
+}
+
 #[async_trait]
 pub trait ProtocolBridge: Send + Sync {
     fn id(&self) -> &str;
@@ -52,6 +87,61 @@ pub trait ProtocolBridge: Send + Sync {
     async fn start_pairing(&self, req: PairingRequest) -> Result<PairingResponse>;
 }
 
+/// What a person typed in for something that was found.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AddDiscovered {
+    pub name: Option<String>,
+    pub area_id: Option<String>,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub key: Option<String>,
+}
+
+/// Secrets in a bridge config, on the top level and per `ESPHome` node.
+const SECRETS: [&str; 2] = ["password", "encryption_key"];
+
+fn is_blank(v: Option<&Value>) -> bool {
+    v.is_none_or(|v| v.is_null() || v.as_str() == Some(""))
+}
+
+/// Forms never get to see a secret, so they send it back empty: that means "as before", as long
+/// as it still goes to the same host.
+fn keep_secrets(new: &mut Value, old: &Value) {
+    let host = |v: &Value| v.get("broker_host").or_else(|| v.get("host")).cloned();
+    if host(new) == host(old) && new.is_object() {
+        for key in SECRETS {
+            if is_blank(new.get(key)) && !is_blank(old.get(key)) {
+                new[key] = old[key].clone();
+            }
+        }
+    }
+    if let (Some(nodes), Some(before)) = (
+        new.get_mut("nodes").and_then(Value::as_array_mut),
+        old.get("nodes").and_then(Value::as_array),
+    ) {
+        for node in nodes {
+            if let Some(b) = before.iter().find(|b| b["id"] == node["id"]) {
+                keep_secrets(node, b);
+            }
+        }
+    }
+}
+
+/// Takes the secrets out and says which are set (`has_password`, `has_encryption_key`).
+fn hide_secrets(config: &mut Value) {
+    if let Some(map) = config.as_object_mut() {
+        for key in SECRETS {
+            if let Some(v) = map.remove(key) {
+                map.insert(format!("has_{key}"), json!(!is_blank(Some(&v))));
+            }
+        }
+    }
+    if let Some(nodes) = config.get_mut("nodes").and_then(Value::as_array_mut) {
+        nodes.iter_mut().for_each(hide_secrets);
+    }
+}
+
 pub struct BridgeManager {
     base_cfg: BridgesConfig,
     registry: Arc<StateRegistry>,
@@ -59,6 +149,7 @@ pub struct BridgeManager {
     bridges: RwLock<HashMap<String, Arc<dyn ProtocolBridge>>>,
     tasks: RwLock<HashMap<String, CancellationToken>>,
     root_shutdown: RwLock<Option<CancellationToken>>,
+    discovery: Arc<Discovery>,
 }
 
 impl BridgeManager {
@@ -91,6 +182,7 @@ impl BridgeManager {
             bridges: RwLock::new(bridges),
             tasks: RwLock::new(HashMap::new()),
             root_shutdown: RwLock::new(None),
+            discovery: Arc::new(Discovery::new(cfg.discovery.clone())),
         })
     }
 
@@ -103,7 +195,12 @@ impl BridgeManager {
         match store.list_bridge_configs().await {
             Ok(records) => {
                 let mut map = mgr.bridges.write().await;
-                for rec in records {
+                let base = serde_json::to_value(&mgr.base_cfg.zigbee_mqtt).unwrap_or_default();
+                for mut rec in records {
+                    // Stored before passwords were kept: the one from the environment still counts.
+                    if rec.id == "zigbee_mqtt" {
+                        keep_secrets(&mut rec.config, &base);
+                    }
                     match build_bridge_from_record(&mgr.base_cfg, Some(&rec), &rec.id) {
                         Ok(bridge) => {
                             map.insert(rec.id, bridge);
@@ -133,6 +230,143 @@ impl BridgeManager {
         for (id, bridge) in bridges {
             self.spawn_bridge_task(&id, bridge, &shutdown).await;
         }
+        if self.discovery.enabled() {
+            let listener = Arc::clone(&self.discovery);
+            let stop = shutdown.clone();
+            tokio::spawn(async move { listener.listen(stop).await });
+            let searcher = Arc::clone(&self.discovery);
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(Duration::from_secs(3600));
+                loop {
+                    tokio::select! {
+                        () = shutdown.cancelled() => break,
+                        _ = tick.tick() => searcher.look_around().await,
+                    }
+                }
+            });
+        }
+    }
+
+    pub fn discovery(&self) -> &Arc<Discovery> {
+        &self.discovery
+    }
+
+    /// What was found and is not connected yet.
+    pub async fn discovered(&self) -> Vec<Found> {
+        let records = self.records().await;
+        let config = |id: &str| records.iter().find(|r| r.id == id && r.enabled);
+        self.discovery
+            .list()
+            .await
+            .into_iter()
+            .filter(|f| match f.bridge.as_str() {
+                "esphome" => !config("esphome")
+                    .and_then(|r| r.config.get("nodes"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|nodes| {
+                        nodes.iter().any(|n| {
+                            let host = n.get("host").and_then(Value::as_str).unwrap_or_default();
+                            host == f.host
+                                || host.trim_end_matches(".local") == f.name
+                                || n.get("id").and_then(Value::as_str)
+                                    == Some(zigbee_mqtt::slugify(&f.name).as_str())
+                        })
+                    }),
+                // A device to pair needs the server; the server itself is wanted only once.
+                "matter" if f.needs == Needs::Code => true,
+                other => config(other).is_none(),
+            })
+            .collect()
+    }
+
+    /// Networks a search would go through: configured ones, this machine's, and those of hosts
+    /// that are already connected.
+    pub async fn discovery_networks(&self) -> Vec<String> {
+        let mut hosts = Vec::new();
+        for r in self.records().await.iter().filter(|r| r.enabled) {
+            for key in ["host", "broker_host"] {
+                if let Some(h) = r.config.get(key).and_then(Value::as_str) {
+                    hosts.push(h.to_string());
+                }
+            }
+            if let Some(nodes) = r.config.get("nodes").and_then(Value::as_array) {
+                hosts.extend(
+                    nodes
+                        .iter()
+                        .filter_map(|n| n.get("host").and_then(Value::as_str))
+                        .map(String::from),
+                );
+            }
+        }
+        self.discovery.networks(&hosts).await
+    }
+
+    /// Connects something that was found.
+    pub async fn add_discovered(&self, id: &str, with: AddDiscovered) -> Result<BridgeInfo> {
+        let found = self
+            .discovery
+            .get(id)
+            .await
+            .ok_or_else(|| anyhow!("this is no longer in the network; search again"))?;
+        let mut rec = self
+            .records()
+            .await
+            .into_iter()
+            .find(|r| r.id == found.bridge)
+            .ok_or_else(|| anyhow!("unknown bridge '{}'", found.bridge))?;
+        rec.enabled = true;
+        rec.updated_at = Utc::now();
+        if !rec.config.is_object() {
+            rec.config = json!({});
+        }
+        let (host, port) = (found.host.as_str(), found.port);
+        rec.config["enabled"] = json!(true);
+        match found.bridge.as_str() {
+            "zigbee_mqtt" => {
+                rec.endpoint = format!("mqtt://{host}:{port}");
+                rec.config["broker_host"] = json!(host);
+                rec.config["broker_port"] = json!(port);
+                rec.config["username"] = json!(with.username.filter(|u| !u.is_empty()));
+                rec.config["password"] = json!(with.password.filter(|p| !p.is_empty()));
+            }
+            "nut" => {
+                rec.endpoint = format!("{host}:{port}");
+                rec.config["host"] = json!(host);
+                rec.config["port"] = json!(port);
+            }
+            "matter" if found.needs == Needs::Code => {
+                return Err(anyhow!("a Matter device is paired with its code"));
+            }
+            "matter" => {
+                rec.endpoint = format!("ws://{host}:{port}/ws");
+                rec.config["ws_url"] = json!(rec.endpoint);
+            }
+            "zwave" => {
+                rec.endpoint = format!("ws://{host}:{port}");
+                rec.config["ws_url"] = json!(rec.endpoint);
+            }
+            _ => {
+                let name = with
+                    .name
+                    .filter(|n| !n.trim().is_empty())
+                    .unwrap_or_else(|| found.name.clone());
+                let node = json!({
+                    "id": zigbee_mqtt::slugify(&found.name),
+                    "name": name.trim(),
+                    "area_id": with.area_id.filter(|a| !a.is_empty()),
+                    "host": host,
+                    "port": port,
+                    "password": with.password.unwrap_or_default(),
+                    "encryption_key": with.key.unwrap_or_default().trim(),
+                });
+                let mut nodes = rec.config["nodes"].as_array().cloned().unwrap_or_default();
+                nodes.retain(|n| n["id"] != node["id"]);
+                nodes.push(node);
+                rec.endpoint = format!("{} node(s)", nodes.len());
+                rec.config["nodes"] = json!(nodes);
+            }
+        }
+        self.reload_bridge(rec).await
     }
 
     async fn spawn_bridge_task(
@@ -160,7 +394,17 @@ impl BridgeManager {
         });
     }
 
+    /// The connections as the web interface sees them, without secrets.
     pub async fn default_config_records(&self) -> Vec<BridgeConfigRecord> {
+        let mut records = self.records().await;
+        for r in &mut records {
+            hide_secrets(&mut r.config);
+        }
+        records
+    }
+
+    /// The connections as they are used: stored ones first, then the configuration file.
+    async fn records(&self) -> Vec<BridgeConfigRecord> {
         let now = Utc::now();
         let stored = self.store.list_bridge_configs().await.unwrap_or_default();
         let by_id: HashMap<String, BridgeConfigRecord> =
@@ -170,7 +414,12 @@ impl BridgeManager {
             .into_iter()
             .map(|id| {
                 if let Some(rec) = by_id.get(id) {
-                    return rec.clone();
+                    let mut rec = rec.clone();
+                    if id == "zigbee_mqtt" {
+                        let base = serde_json::to_value(&self.base_cfg.zigbee_mqtt);
+                        keep_secrets(&mut rec.config, &base.unwrap_or_default());
+                    }
+                    return rec;
                 }
                 match id {
                     "matter" => BridgeConfigRecord {
@@ -183,14 +432,13 @@ impl BridgeManager {
                         updated_at: now,
                     },
                     "zigbee_mqtt" => {
-                        let mut z = self.base_cfg.zigbee_mqtt.clone();
-                        z.password = None;
+                        let z = &self.base_cfg.zigbee_mqtt;
                         BridgeConfigRecord {
                             id: "zigbee_mqtt".to_string(),
                             protocol: Protocol::Zigbee,
                             endpoint: format!("mqtt://{}:{}", z.broker_host, z.broker_port),
                             enabled: z.enabled,
-                            config: serde_json::to_value(&z).unwrap_or_else(|_| json!({})),
+                            config: serde_json::to_value(z).unwrap_or_else(|_| json!({})),
                             updated_at: now,
                         }
                     }
@@ -226,13 +474,13 @@ impl BridgeManager {
             .collect()
     }
 
-    pub async fn reload_bridge(&self, rec: BridgeConfigRecord) -> Result<BridgeInfo> {
-        let bridge = build_bridge_from_record(&self.base_cfg, Some(&rec), &rec.id)?;
-        let mut persisted = rec.clone();
-        if let Some(obj) = persisted.config.as_object_mut() {
-            obj.remove("password");
+    pub async fn reload_bridge(&self, mut rec: BridgeConfigRecord) -> Result<BridgeInfo> {
+        if let Some(old) = self.records().await.into_iter().find(|r| r.id == rec.id) {
+            keep_secrets(&mut rec.config, &old.config);
         }
-        self.store.upsert_bridge_config(&persisted).await?;
+        let bridge = build_bridge_from_record(&self.base_cfg, Some(&rec), &rec.id)?;
+        // Stored with its password: without it the connection would be gone after a restart.
+        self.store.upsert_bridge_config(&rec).await?;
         let id = rec.id.clone();
         self.bridges
             .write()
@@ -598,5 +846,28 @@ mod tests {
         let mut c_idx = 1;
         let _ = decode_varint(&c_frame, &mut c_idx).unwrap();
         assert_eq!(decode_varint(&c_frame, &mut c_idx).unwrap(), 48);
+    }
+}
+
+#[cfg(test)]
+mod secret_tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_password_means_as_before_and_never_leaves() {
+        let old = json!({ "broker_host": "a", "password": "p",
+            "nodes": [{ "id": "n", "host": "h", "encryption_key": "k" }] });
+        let mut same = json!({ "broker_host": "a", "password": null,
+            "nodes": [{ "id": "n", "host": "h", "encryption_key": "" }] });
+        keep_secrets(&mut same, &old);
+        assert_eq!(same["password"], "p");
+        assert_eq!(same["nodes"][0]["encryption_key"], "k");
+        // Another host must not receive the password of the first one.
+        let mut moved = json!({ "broker_host": "b", "password": null });
+        keep_secrets(&mut moved, &old);
+        assert!(moved["password"].is_null());
+        hide_secrets(&mut same);
+        assert_eq!(same["has_password"], json!(true));
+        assert!(!same.to_string().contains("\"k\""));
     }
 }

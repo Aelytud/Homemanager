@@ -3,6 +3,10 @@
   import { setContext } from 'svelte';
   import {
     Button,
+    Callout,
+    Checkbox,
+    ChoiceGrid,
+    Textarea,
     CodeEditor,
     Combobox,
     ConfirmDialog,
@@ -21,6 +25,8 @@
     type IconName,
     type RailIconName
   } from '@aelytud/kronos-ui';
+  import { homeApi } from '$lib/api/homemanager.js';
+  import { api } from '$lib/api/client.js';
   import CardPreview from '$lib/components/CardPreview.svelte';
   import SetupGuide from '$lib/components/SetupGuide.svelte';
   import HomeCard, { type HomeCardItem } from '$lib/components/HomeCard.svelte';
@@ -44,7 +50,7 @@
     resetDashboard,
     saveDashboard
   } from '$lib/state/home.svelte.js';
-  import type { DashboardWidgetDto } from '$lib/types/homemanager.js';
+  import type { InstanceInfo } from '$lib/types/homemanager.js';
 
   /*
    * Home: dashboards in tabs, each one arranged by the user, like Home Assistant. The display
@@ -213,6 +219,50 @@
     }
   }
 
+  // ---------- Design for me ----------
+  type Focus = 'everyday' | 'climate' | 'energy' | 'display';
+  const FOCUS = [
+    { id: 'everyday', title: 'Everyday', description: 'Rooms, scenes and what needs attention' },
+    { id: 'climate', title: 'Climate', description: 'Thermostats, temperature, humidity and air' },
+    { id: 'energy', title: 'Energy', description: 'Power use, solar and batteries' },
+    { id: 'display', title: 'Wall display', description: 'Few large tiles for a tablet' }
+  ];
+  let designOpen = $state(false);
+  let focus = $state('everyday');
+  let wish = $state('');
+  let useAi = $state(true);
+  let designing = $state(false);
+  let designError = $state<string | null>(null);
+  let designNote = $state('');
+  let ai = $state<InstanceInfo['ai']>('none');
+  const hasAi = $derived(ai !== undefined && ai !== 'none');
+  function openDesign(): void {
+    designError = null;
+    designOpen = true;
+    void api.get<InstanceInfo>('/api/v1/instance').then((r) => (ai = r.ai)).catch(() => null);
+  }
+  /** Puts a proposal on the page in edit mode: Done keeps it, Cancel brings the old cards back. */
+  async function design(): Promise<void> {
+    designing = true;
+    designError = null;
+    try {
+      const r = await homeApi.designDashboard(tab, { focus: focus as Focus, wish, ai: hasAi && useAi });
+      if (!editing) startEdit();
+      cards = r.widgets.map(fromDto);
+      dirty = true;
+      designNote = r.note;
+      designOpen = false;
+      window.scrollTo({ top: 0 });
+    } catch (err) {
+      designError = errorMessage(err);
+    } finally {
+      designing = false;
+    }
+  }
+  $effect(() => {
+    if (!editing) designNote = '';
+  });
+
   // ---------- Add card ----------
   let addOpen = $state(false);
   let pick = $state<CatalogEntry | null>(null);
@@ -354,10 +404,12 @@
             {/if}
             <Button variant="ghost" onclick={() => void reset()}>{tab === 'home' ? 'Reset to default' : 'Empty tab'}</Button>
             <Button variant="ghost" onclick={cancelEdit}>Cancel</Button>
+            <Button variant="ghost" onclick={openDesign}>Design for me</Button>
             <Button variant="secondary" icon="plus" onclick={() => (addOpen = true)}>Add card</Button>
             <Button variant="primary" loading={saving} onclick={() => void finishEdit()}>Done</Button>
           {:else}
             <Button variant="ghost" icon="monitor" href={`/display?tab=${encodeURIComponent(tab)}`}>Show on display</Button>
+            <Button variant="ghost" onclick={openDesign}>Design for me</Button>
             <Button variant="secondary" icon="pencil" onclick={startEdit}>Edit dashboard</Button>
           {/if}
         {/if}
@@ -387,6 +439,7 @@
   </nav>
 
   {#if editing}
+    {#if designNote}<p class="home-hint">{designNote}</p>{/if}
     <p class="home-hint">Drag cards to move them, drag the corner to resize. With the keyboard: Tab to a card, arrows move, Shift + arrows resize, Delete removes.</p>
   {/if}
 
@@ -461,6 +514,21 @@
   {/snippet}
 </Drawer>
 
+<Dialog bind:open={designOpen} title="Design this dashboard" description="Lays out cards from your rooms, devices and scenes. You see the result first; Done keeps it, Cancel brings the old cards back." maxWidth="560px">
+  <form id="design" class="ds" onsubmit={(e) => { e.preventDefault(); void design(); }}>
+    <ChoiceGrid columns={2} items={FOCUS} bind:value={focus} />
+    {#if hasAi}
+      <Checkbox bind:checked={useAi} label={ai === 'ollama' ? 'Ask the local AI' : 'Ask Claude'} description={ai === 'ollama' ? 'Runs in your network.' : 'Sends the names of rooms, devices, scenes and automations to Anthropic.'} />
+      {#if useAi}<Textarea label="Wish" optional bind:value={wish} rows={3} maxlength={500} placeholder="The office first, big light switches, no automations" />{/if}
+    {/if}
+    {#if designError}<Callout tone="danger" word="No proposal">{designError}</Callout>{/if}
+  </form>
+  {#snippet footer()}
+    <Button variant="ghost" onclick={() => (designOpen = false)}>Cancel</Button>
+    <Button variant="primary" type="submit" form="design" loading={designing}>Show proposal</Button>
+  {/snippet}
+</Dialog>
+
 <Dialog bind:open={newTabOpen} title="New tab" description="A tab is its own dashboard, for example one per floor or one for the hallway tablet." maxWidth="440px">
   <form id="new-tab" onsubmit={(e) => { e.preventDefault(); void addTab(); }}>
     <Input label="Name" placeholder="Upstairs" bind:value={newTabName} />
@@ -503,6 +571,7 @@
   .home-empty { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-4); padding: var(--space-8); border-radius: var(--radius-lg); background: var(--bg-100); }
   .home-empty p { margin: 0; color: var(--ink-muted); }
   .home-empty strong { color: var(--ink); }
+  .ds { display: flex; flex-direction: column; gap: var(--space-4); }
   .home-hint { margin: 0; color: var(--ink-muted); font-size: 13px; }
   .add-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: var(--space-3); }
   .add-steps { margin-bottom: var(--space-4); }

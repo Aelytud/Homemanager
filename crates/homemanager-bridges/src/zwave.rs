@@ -102,10 +102,7 @@ impl ZwaveBridge {
     }
 
     async fn persist_entity(&self, ctx: &BridgeContext, entity: &Entity) {
-        ctx.registry.upsert_entity(entity.clone()).await;
-        if let Err(err) = ctx.store.upsert_entity(entity).await {
-            warn!(bridge = %self.id, entity = %entity.id, error = %err, "failed to persist z-wave entity");
-        }
+        ctx.save_entity(entity.clone()).await;
         self.known_entities.write().await.insert(entity.id.clone());
     }
 
@@ -271,7 +268,12 @@ impl ZwaveBridge {
             .get("name")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
-            .unwrap_or("Z-Wave Node")
+            .or_else(|| {
+                node.pointer("/deviceConfig/description")
+                    .and_then(|v| v.as_str())
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Z-Wave device")
             .to_string();
         let ready = node.get("ready").and_then(Value::as_bool).unwrap_or(true);
         let dev_id = format!("zwave_{node_id}");
@@ -312,10 +314,7 @@ impl ZwaveBridge {
             last_seen: Utc::now(),
             metadata: json!({ "node_id": node_id }),
         };
-        ctx.registry.upsert_device(device.clone()).await;
-        if let Err(err) = ctx.store.upsert_device(&device).await {
-            warn!(bridge = %self.id, device = %dev_id, error = %err, "failed to persist z-wave device");
-        }
+        ctx.save_device(device.clone()).await;
         self.known_devices.write().await.insert(dev_id.clone());
 
         let now = Utc::now();
@@ -642,10 +641,7 @@ impl ZwaveBridge {
                             dev.battery_pct = Some(i32::from(val.clamp(0.0, 100.0).round() as u8));
                         }
                         dev.last_seen = Utc::now();
-                        ctx.registry.upsert_device(dev.clone()).await;
-                        if let Err(err) = ctx.store.upsert_device(&dev).await {
-                            warn!(bridge = %self.id, device = %dev.id, error = %err, "failed to update battery");
-                        }
+                        ctx.save_device(dev.clone()).await;
                     }
                 }
             }

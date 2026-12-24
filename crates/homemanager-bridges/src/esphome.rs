@@ -17,6 +17,7 @@ use homemanager_core::model::{
     PairingResponse, Protocol,
 };
 
+use crate::noise::{self, Session};
 use crate::zigbee_mqtt::slugify;
 use crate::{BridgeContext, ProtocolBridge};
 
@@ -259,7 +260,7 @@ fn decode_next_frame(buf: &mut Vec<u8>) -> Result<Option<(u64, Vec<u8>)>> {
         return Ok(None);
     }
     if buf[0] == 0x01 {
-        bail!("Noise-encrypted ESPHome Native API (0x01) is not supported; use plaintext API");
+        bail!("the board wants its encryption key (password)");
     }
     if buf[0] != 0x00 {
         bail!("unexpected ESPHome preamble byte 0x{:02x}", buf[0]);
@@ -278,6 +279,20 @@ fn decode_next_frame(buf: &mut Vec<u8>) -> Result<Option<(u64, Vec<u8>)>> {
     let payload = buf[idx..idx + len].to_vec();
     buf.drain(..idx + len);
     Ok(Some((msg_type, payload)))
+}
+
+/// Name in the first answer of a board (`HelloResponse`).
+pub fn name_from_hello(raw: &[u8]) -> Option<String> {
+    let (_, payload) = decode_next_frame(&mut raw.to_vec()).ok()??;
+    decode_proto_fields(&payload)
+        .ok()?
+        .iter()
+        .find_map(|(n, v)| match (n, v) {
+            (4, ProtoVal::Bytes(b)) if !b.is_empty() => {
+                Some(String::from_utf8_lossy(b).into_owned())
+            }
+            _ => None,
+        })
 }
 
 #[derive(Clone)]
@@ -412,6 +427,21 @@ impl EsphomeBridge {
         };
 
         match msg_type {
+            // DeviceInfoResponse
+            10 => {
+                let addr = format!("{}:{}", node.host, node.port);
+                let mut device = self.device(node, addr);
+                if let Some(v) = find_str(6).filter(|s| !s.is_empty()) {
+                    device.model = v;
+                }
+                if let Some(v) = find_str(12).filter(|s| !s.is_empty()) {
+                    device.manufacturer = v;
+                }
+                if let Some(v) = find_str(4) {
+                    device.sw_version = v;
+                }
+                ctx.save_device(device).await;
+            }
             12 | 13 | 15 | 16 | 17 | 46 => {
                 let domain = match msg_type {
                     12 => Domain::BinarySensor,
@@ -472,7 +502,7 @@ impl EsphomeBridge {
                     area_id: node.area_id.clone(),
                     bridge_id: self.id.clone(),
                     protocol: Protocol::Esphome,
-                    name,
+                    name: format!("{} {name}", node.name),
                     domain,
                     state: state.to_string(),
                     numeric_value: None,
@@ -494,10 +524,7 @@ impl EsphomeBridge {
                         domain,
                     },
                 );
-                ctx.registry.upsert_entity(entity.clone()).await;
-                if let Err(err) = ctx.store.upsert_entity(&entity).await {
-                    warn!(bridge = %self.id, entity = %entity.id, error = %err, "failed to persist esphome entity");
-                }
+                ctx.save_entity(entity.clone()).await;
                 self.known_entities.write().await.insert(entity.id);
                 self.refresh_counts(ctx).await;
             }
@@ -726,70 +753,64 @@ impl EsphomeBridge {
             res = TcpStream::connect(&addr) => res?,
         };
         let (mut reader, mut writer) = stream.into_split();
+        let mut acc = Vec::with_capacity(4096);
+        let mut session = if node.encryption_key.trim().is_empty() {
+            None
+        } else {
+            let key = noise::decode_key(&node.encryption_key)?;
+            Some(
+                tokio::time::timeout(
+                    Duration::from_secs(10),
+                    Session::connect(&key, &mut reader, &mut writer, &mut acc),
+                )
+                .await
+                .map_err(|_| anyhow!("timeout: the board does not answer"))??,
+            )
+        };
         let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
-        self.node_tx
-            .write()
-            .await
-            .insert(node.id.clone(), tx.clone());
-
-        let write_task = tokio::spawn(async move {
-            while let Some(frame) = rx.recv().await {
-                if writer.write_all(&frame).await.is_err() {
-                    break;
-                }
-            }
-        });
-
         let _ = tx.send(build_hello_request("homemanager"));
-        let _ = tx.send(build_connect_request(&node.password));
+        if session.is_none() {
+            let _ = tx.send(build_connect_request(&node.password));
+        }
+        let _ = tx.send(encode_frame(9, &[])); // DeviceInfoRequest
         let _ = tx.send(encode_frame(11, &[])); // ListEntitiesRequest
         let _ = tx.send(encode_frame(20, &[])); // SubscribeStatesRequest
 
-        let device = Device {
-            id: node.id.clone(),
-            name: node.name.clone(),
-            area_id: node.area_id.clone(),
-            protocol: Protocol::Esphome,
-            bridge_id: self.id.clone(),
-            manufacturer: "ESPHome".to_string(),
-            model: "ESP32 / ESP8266".to_string(),
-            sw_version: "native-api".to_string(),
-            ieee_or_node_id: addr,
-            status: DeviceStatus::Online,
-            lqi: None,
-            battery_pct: None,
-            last_seen: Utc::now(),
-            metadata: json!({ "host": node.host, "port": node.port }),
-        };
-        ctx.registry.upsert_device(device.clone()).await;
-        if let Err(err) = ctx.store.upsert_device(&device).await {
-            warn!(bridge = %self.id, device = %device.id, error = %err, "failed to persist esphome device");
-        }
-        self.known_devices.write().await.insert(node.id.clone());
-        self.update_status(
-            ctx,
-            DeviceStatus::Online,
-            format!(
-                "Connected to {} node(s)",
-                self.known_devices.read().await.len()
-            ),
-        )
-        .await;
-
-        let mut acc = Vec::with_capacity(4096);
         let mut buf = [0u8; 2048];
         let mut res = Ok(());
+        // Connected only counts once the board has answered: an open port is not a board.
+        let mut answered = false;
         loop {
             tokio::select! {
                 () = ctx.shutdown.cancelled() => break,
+                Some(mut frame) = rx.recv() => {
+                    if let Some(s) = session.as_mut() {
+                        let Some((kind, payload)) = decode_next_frame(&mut frame)? else {
+                            continue;
+                        };
+                        frame = s.seal(kind, &payload)?;
+                    }
+                    if let Err(err) = writer.write_all(&frame).await {
+                        res = Err(err.into());
+                        break;
+                    }
+                }
                 read_res = reader.read(&mut buf) => {
                     match read_res {
                         Ok(0) => break,
                         Ok(n) => {
                             acc.extend_from_slice(&buf[..n]);
                             loop {
-                                match decode_next_frame(&mut acc) {
+                                let next = match session.as_mut() {
+                                    Some(s) => s.open(&mut acc),
+                                    None => decode_next_frame(&mut acc),
+                                };
+                                match next {
                                     Ok(Some((msg_type, payload))) => {
+                                        if !answered {
+                                            answered = true;
+                                            self.node_up(ctx, node, &addr, &tx).await;
+                                        }
                                         self.handle_frame(ctx, node, &tx, msg_type, &payload).await;
                                     }
                                     Ok(None) => break,
@@ -814,9 +835,59 @@ impl EsphomeBridge {
                 }
             }
         }
-        write_task.abort();
         self.node_tx.write().await.remove(&node.id);
+        if answered {
+            self.known_devices.write().await.remove(&node.id);
+            if let Some(mut dev) = ctx.registry.get_device(&node.id).await {
+                dev.status = DeviceStatus::Offline;
+                ctx.save_device(dev).await;
+            }
+        } else if res.is_ok() && !ctx.shutdown.is_cancelled() {
+            bail!("the board closed the connection, probably a wrong password");
+        }
         res
+    }
+
+    fn device(&self, node: &EsphomeNodeConfig, addr: String) -> Device {
+        Device {
+            id: node.id.clone(),
+            name: node.name.clone(),
+            area_id: node.area_id.clone(),
+            protocol: Protocol::Esphome,
+            bridge_id: self.id.clone(),
+            manufacturer: "ESPHome".to_string(),
+            model: "ESP32 / ESP8266".to_string(),
+            sw_version: String::new(),
+            ieee_or_node_id: addr,
+            status: DeviceStatus::Online,
+            lqi: None,
+            battery_pct: None,
+            last_seen: Utc::now(),
+            metadata: json!({ "host": node.host, "port": node.port }),
+        }
+    }
+
+    /// The board answered: it is listed and takes commands from now on.
+    async fn node_up(
+        &self,
+        ctx: &BridgeContext,
+        node: &EsphomeNodeConfig,
+        addr: &str,
+        tx: &mpsc::UnboundedSender<Vec<u8>>,
+    ) {
+        self.node_tx
+            .write()
+            .await
+            .insert(node.id.clone(), tx.clone());
+        ctx.save_device(self.device(node, addr.to_string())).await;
+        self.known_devices.write().await.insert(node.id.clone());
+        let up = self.known_devices.read().await.len();
+        self.update_status(
+            ctx,
+            DeviceStatus::Online,
+            format!("Connected to {up} of {} boards", self.cfg.nodes.len()),
+        )
+        .await;
     }
 }
 
@@ -857,7 +928,7 @@ impl ProtocolBridge for EsphomeBridge {
                                 .update_status(
                                     &node_ctx,
                                     DeviceStatus::Degraded,
-                                    format!("Node {}: {err}", node.id),
+                                    format!("{}: {err}", node.name),
                                 )
                                 .await;
                         }

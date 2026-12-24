@@ -2,6 +2,7 @@ pub mod automations;
 pub mod bridges;
 pub mod dashboards;
 pub mod devices;
+pub mod discovery;
 pub mod energy;
 pub mod system;
 pub mod tokens;
@@ -35,6 +36,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/dashboards/{id}/reset",
             post(dashboards::reset_dashboard),
+        )
+        .route(
+            "/api/v1/dashboards/{id}/design",
+            post(dashboards::design_dashboard),
         )
         .route("/api/v1/logs", get(system::logs))
         .route(
@@ -122,6 +127,9 @@ pub fn router(state: AppState) -> Router {
             put(bridges::update_bridge_config).delete(bridges::delete_bridge_config),
         )
         .route("/api/v1/bridges/{id}/pair", post(bridges::pair_bridge))
+        .route("/api/v1/discovery", get(discovery::list))
+        .route("/api/v1/discovery/scan", post(discovery::scan))
+        .route("/api/v1/discovery/{id}/add", post(discovery::add))
         .route("/api/v1/topology", get(bridges::get_topology))
         .route("/api/v1/ws", get(ws::ws_handler))
         .with_state(state)

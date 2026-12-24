@@ -16,7 +16,14 @@ use homemanager_core::model::{
     PairingResponse, Protocol,
 };
 
+use homemanager_core::naming::{
+    META_SOURCE_NAME, describe_device, is_machine_name, property_label, unique_name,
+};
+
 use crate::{BridgeContext, ProtocolBridge};
+
+/// Largest MQTT message taken or sent.
+const MAX_PACKET: usize = 32 * 1024 * 1024;
 
 pub struct ZigbeeMqttBridge {
     id: String,
@@ -28,6 +35,8 @@ pub struct ZigbeeMqttBridge {
     known_devices: RwLock<HashSet<String>>,
     known_entities: RwLock<HashSet<String>>,
     device_names: RwLock<HashMap<String, String>>,
+    /// Topic name of a device to the stem of its entity ids, which never changes.
+    slugs: RwLock<HashMap<String, String>>,
 }
 
 impl ZigbeeMqttBridge {
@@ -64,6 +73,7 @@ impl ZigbeeMqttBridge {
             known_devices: RwLock::new(HashSet::new()),
             known_entities: RwLock::new(HashSet::new()),
             device_names: RwLock::new(HashMap::new()),
+            slugs: RwLock::new(HashMap::new()),
         })
     }
 
@@ -91,19 +101,13 @@ impl ZigbeeMqttBridge {
         }
     }
 
-    async fn persist_device(&self, ctx: &BridgeContext, device: &Device) {
-        ctx.registry.upsert_device(device.clone()).await;
-        if let Err(err) = ctx.store.upsert_device(device).await {
-            warn!(bridge = %self.id, device = %device.id, error = %err, "failed to persist zigbee device");
-        }
+    async fn persist_device(&self, ctx: &BridgeContext, device: &Device) -> Device {
         self.known_devices.write().await.insert(device.id.clone());
+        ctx.save_device(device.clone()).await
     }
 
     async fn persist_entity(&self, ctx: &BridgeContext, entity: &Entity) {
-        ctx.registry.upsert_entity(entity.clone()).await;
-        if let Err(err) = ctx.store.upsert_entity(entity).await {
-            warn!(bridge = %self.id, entity = %entity.id, error = %err, "failed to persist zigbee entity");
-        }
+        ctx.save_entity(entity.clone()).await;
         self.known_entities.write().await.insert(entity.id.clone());
     }
 
@@ -148,6 +152,12 @@ impl ZigbeeMqttBridge {
             .subscribe(format!("{base}/bridge/devices"), QoS::AtLeastOnce)
             .await?;
         client
+            .subscribe(format!("{base}/bridge/event"), QoS::AtLeastOnce)
+            .await?;
+        client
+            .subscribe(format!("{base}/+/availability"), QoS::AtLeastOnce)
+            .await?;
+        client
             .subscribe(format!("{base}/+"), QoS::AtMostOnce)
             .await?;
         let ha = &self.cfg.ha_discovery_prefix;
@@ -165,12 +175,16 @@ impl ZigbeeMqttBridge {
     }
 
     async fn run_mqtt(self: &Arc<Self>, ctx: &BridgeContext) -> Result<()> {
-        let mut opts = MqttOptions::new(
-            "homemanager-core",
-            &self.cfg.broker_host,
-            self.cfg.broker_port,
+        // A broker throws out the first of two clients with the same id, so every start has its own.
+        let client_id = format!(
+            "homemanager-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
         );
+        let mut opts = MqttOptions::new(client_id, &self.cfg.broker_host, self.cfg.broker_port);
         opts.set_keep_alive(Duration::from_secs(30));
+        // The device list of Zigbee2MQTT comes in one message, several kilobytes per device. The
+        // default limit of 10 KB ended the connection as soon as a few devices were paired.
+        opts.set_max_packet_size(MAX_PACKET, MAX_PACKET);
         if self.cfg.username.is_some() || self.cfg.password.is_some() {
             opts.set_credentials(
                 self.cfg.username.as_deref().unwrap_or(""),
@@ -198,7 +212,7 @@ impl ZigbeeMqttBridge {
                     self.update_status(
                         ctx,
                         DeviceStatus::Online,
-                        "Connected & subscribed to Zigbee2MQTT + HA Discovery".into(),
+                        "Connected to the MQTT broker".into(),
                     )
                     .await;
                 }
@@ -233,18 +247,35 @@ impl ZigbeeMqttBridge {
             } else {
                 DeviceStatus::Degraded
             };
-            self.update_status(ctx, status, format!("Zigbee2MQTT bridge: {state}"))
+            self.update_status(ctx, status, format!("Zigbee2MQTT is {state}"))
                 .await;
             return;
         }
 
         if topic == format!("{base}/bridge/devices") {
             if let Ok(devices) = serde_json::from_str::<Vec<Value>>(payload) {
-                for dev in devices {
-                    self.ingest_z2m_device(ctx, &dev).await;
+                for dev in &devices {
+                    self.ingest_z2m_device(ctx, dev).await;
                 }
+                self.mark_absent(ctx, &devices).await;
                 self.refresh_counts(ctx).await;
             }
+            return;
+        }
+
+        if topic == format!("{base}/bridge/event") {
+            if let Ok(event) = serde_json::from_str::<Value>(payload) {
+                self.handle_event(ctx, &event).await;
+                self.refresh_counts(ctx).await;
+            }
+            return;
+        }
+
+        if let Some(friendly) = topic
+            .strip_prefix(&format!("{base}/"))
+            .and_then(|t| t.strip_suffix("/availability"))
+        {
+            self.apply_availability(ctx, friendly, payload).await;
             return;
         }
 
@@ -283,63 +314,107 @@ impl ZigbeeMqttBridge {
             return;
         }
 
-        let model = dev
-            .pointer("/definition/model")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Zigbee Device")
-            .to_string();
-        let vendor = dev
-            .pointer("/definition/vendor")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Zigbee2MQTT")
-            .to_string();
-        let sw = dev
-            .get("software_build_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("1.0")
-            .to_string();
+        let text = |ptr: &str| {
+            dev.pointer(ptr)
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+        };
+        let model = text("/definition/model").or_else(|| text("/model_id"));
+        let vendor = text("/definition/vendor").or_else(|| text("/manufacturer"));
+        let described = dev.pointer("/definition/exposes").is_some();
 
-        let dev_id = format!("z2m_{}", ieee.trim_start_matches("0x"));
-        let existing_area = ctx
-            .registry
-            .get_device(&dev_id)
-            .await
-            .and_then(|d| d.area_id);
+        let dev_id = z2m_device_id(ieee);
+        let known = ctx.registry.get_device(&dev_id).await;
+        let named_there = !is_machine_name(friendly);
+        let default_name = if named_there {
+            friendly.to_string()
+        } else {
+            self.default_name(ctx, dev, &dev_id, known.as_ref(), described)
+                .await
+        };
+        // Ids of entities are used in automations, dashboards and the history: once given they
+        // stay, whatever the device is called later.
+        let slug = known
+            .as_ref()
+            .and_then(|d| {
+                d.metadata
+                    .get("slug")
+                    .or_else(|| d.metadata.get("friendly_name"))
+            })
+            .and_then(Value::as_str)
+            .filter(|_| {
+                known
+                    .as_ref()
+                    .is_some_and(|d| d.metadata.get("joining").is_none_or(|j| j != true))
+            })
+            .map_or_else(
+                || {
+                    if named_there {
+                        slugify(friendly)
+                    } else {
+                        let tail = &ieee[ieee.len().saturating_sub(4)..];
+                        slugify(&format!("{default_name}_{tail}"))
+                    }
+                },
+                slugify,
+            );
+
         let device = Device {
             id: dev_id.clone(),
-            name: friendly.to_string(),
-            area_id: existing_area.clone(),
+            name: default_name.clone(),
+            area_id: None,
             protocol: Protocol::Zigbee,
             bridge_id: self.id.clone(),
-            manufacturer: vendor,
-            model,
-            sw_version: sw,
+            manufacturer: vendor.unwrap_or("Unknown").to_string(),
+            model: model.unwrap_or("Unknown").to_string(),
+            sw_version: text("/software_build_id").unwrap_or_default().to_string(),
             ieee_or_node_id: ieee.to_string(),
-            status: DeviceStatus::Online,
+            status: match &known {
+                _ if !described => DeviceStatus::Pairing,
+                // Known since this start: the availability topic says more than the list.
+                Some(d) if self.known_devices.read().await.contains(&dev_id) => match d.status {
+                    DeviceStatus::Pairing => DeviceStatus::Online,
+                    s => s,
+                },
+                _ => DeviceStatus::Online,
+            },
             lqi: None,
             battery_pct: None,
-            last_seen: Utc::now(),
-            metadata: json!({ "friendly_name": friendly }),
+            last_seen: known.as_ref().map_or_else(Utc::now, |d| d.last_seen),
+            metadata: json!({
+                "friendly_name": friendly,
+                "joining": !described,
+                "slug": slug,
+                "description": text("/definition/description"),
+                "power_source": text("/power_source"),
+            }),
         };
         self.persist_device(ctx, &device).await;
         self.device_names
             .write()
             .await
             .insert(friendly.to_string(), dev_id.clone());
+        self.slugs
+            .write()
+            .await
+            .insert(friendly.to_string(), slug.clone());
 
         let cmd_topic = format!("{}/{}/set", self.cfg.base_topic, friendly);
-        for mut entity in parse_z2m_exposes(dev, &dev_id, &self.cfg.base_topic) {
+        for mut entity in parse_z2m_exposes_as(dev, &dev_id, &slug, &default_name) {
+            // The list describes the device; what it last reported stays.
             if let Some(existing) = ctx.registry.get_entity(&entity.id).await {
-                if entity.area_id.is_none() {
-                    entity.area_id = existing.area_id;
+                entity.state = existing.state;
+                entity.numeric_value = existing.numeric_value;
+                entity.last_changed = existing.last_changed;
+                entity.last_updated = existing.last_updated;
+                if let (Some(old), Some(new)) = (
+                    existing.attributes.as_object(),
+                    entity.attributes.as_object_mut(),
+                ) {
+                    for (k, v) in old {
+                        new.entry(k.clone()).or_insert_with(|| v.clone());
+                    }
                 }
-                if let Some(role) = existing.attributes.get("energy_role").cloned()
-                    && let Some(obj) = entity.attributes.as_object_mut()
-                {
-                    obj.insert("energy_role".to_string(), role);
-                }
-            } else if entity.area_id.is_none() {
-                entity.area_id.clone_from(&existing_area);
             }
             if !entity.capabilities.is_empty() {
                 self.entity_topics
@@ -351,6 +426,123 @@ impl ZigbeeMqttBridge {
         }
     }
 
+    /// "Climate sensor" for a device that only has an address, numbered when there are several.
+    async fn default_name(
+        &self,
+        ctx: &BridgeContext,
+        dev: &Value,
+        dev_id: &str,
+        known: Option<&Device>,
+        described: bool,
+    ) -> String {
+        if !described {
+            return "New Zigbee device".to_string();
+        }
+        // The name it got the first time, unless that was an address or the placeholder.
+        if let Some(name) = known
+            .filter(|d| d.metadata.get("joining").is_some_and(|j| j == false))
+            .and_then(|d| d.metadata.get(META_SOURCE_NAME))
+            .and_then(Value::as_str)
+            .filter(|n| !is_machine_name(n))
+        {
+            return name.to_string();
+        }
+        let mut props = Vec::new();
+        if let Some(list) = dev.pointer("/definition/exposes").and_then(Value::as_array) {
+            expose_names(list, &mut props);
+        }
+        let others: Vec<String> = ctx
+            .registry
+            .list_devices()
+            .await
+            .into_iter()
+            .filter(|d| d.id != dev_id)
+            .map(|d| d.name)
+            .collect();
+        unique_name(describe_device(&props), others.iter().map(String::as_str))
+    }
+
+    /// Devices that `Zigbee2MQTT` no longer lists have left the network.
+    async fn mark_absent(&self, ctx: &BridgeContext, listed: &[Value]) {
+        let listed: HashSet<String> = listed
+            .iter()
+            .filter_map(|d| d.get("ieee_address").and_then(Value::as_str))
+            .map(z2m_device_id)
+            .collect();
+        for mut dev in ctx.registry.list_devices().await {
+            if dev.protocol == Protocol::Zigbee
+                && dev.bridge_id == self.id
+                && !listed.contains(&dev.id)
+                && dev.status != DeviceStatus::Offline
+            {
+                dev.status = DeviceStatus::Offline;
+                self.known_devices.write().await.remove(&dev.id);
+                ctx.save_device(dev).await;
+            }
+        }
+    }
+
+    /// Joining and leaving, as it happens: a device shows up before all its details are read.
+    async fn handle_event(&self, ctx: &BridgeContext, event: &Value) {
+        let data = event.get("data").cloned().unwrap_or_default();
+        let Some(ieee) = data.get("ieee_address").and_then(Value::as_str) else {
+            return;
+        };
+        let known = ctx.registry.get_device(&z2m_device_id(ieee)).await;
+        match event.get("type").and_then(Value::as_str) {
+            Some("device_joined") if known.is_none() => self.ingest_z2m_device(ctx, &data).await,
+            Some("device_interview") => {
+                let status = data.get("status").and_then(Value::as_str);
+                if status == Some("successful") {
+                    // The complete entry follows in the device list.
+                    ctx.registry
+                        .append_log("info", &self.id, format!("Read the details of {ieee}"))
+                        .await;
+                } else if status == Some("failed") {
+                    ctx.registry
+                        .append_log(
+                            "warn",
+                            &self.id,
+                            format!("Could not read the details of {ieee}. Pair it again, closer to the antenna."),
+                        )
+                        .await;
+                }
+            }
+            Some("device_leave") => {
+                if let Some(mut dev) = known {
+                    dev.status = DeviceStatus::Offline;
+                    let dev = ctx.save_device(dev).await;
+                    ctx.registry
+                        .append_log("warn", &self.id, format!("{} left the network", dev.name))
+                        .await;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `online` / `offline`, plain or as `{"state": …}`.
+    async fn apply_availability(&self, ctx: &BridgeContext, friendly: &str, payload: &str) {
+        let Some(dev_id) = self.device_names.read().await.get(friendly).cloned() else {
+            return;
+        };
+        let state = serde_json::from_str::<Value>(payload)
+            .ok()
+            .and_then(|v| v.get("state").and_then(Value::as_str).map(String::from))
+            .unwrap_or_else(|| payload.trim().to_string());
+        let status = match state.as_str() {
+            "online" => DeviceStatus::Online,
+            "offline" => DeviceStatus::Offline,
+            _ => return,
+        };
+        if let Some(mut dev) = ctx.registry.get_device(&dev_id).await
+            && dev.status != status
+        {
+            dev.status = status;
+            ctx.save_device(dev).await;
+        }
+    }
+
     async fn ingest_ha_discovery(
         &self,
         ctx: &BridgeContext,
@@ -358,6 +550,14 @@ impl ZigbeeMqttBridge {
         cfg: &Value,
         client: &AsyncClient,
     ) {
+        // Zigbee2MQTT announces its own devices here too; they are already known from its list.
+        let own = cfg
+            .pointer("/device/identifiers/0")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.starts_with("zigbee2mqtt_"));
+        if own {
+            return;
+        }
         if let Some((device, entity, cmd_topic)) = parse_ha_discovery(topic, cfg) {
             self.persist_device(ctx, &device).await;
             if let Some(ct) = cmd_topic {
@@ -403,7 +603,13 @@ impl ZigbeeMqttBridge {
     }
 
     async fn apply_z2m_state(&self, ctx: &BridgeContext, friendly: &str, state_obj: &Value) {
-        let slug = slugify(friendly);
+        let slug = self
+            .slugs
+            .read()
+            .await
+            .get(friendly)
+            .cloned()
+            .unwrap_or_else(|| slugify(friendly));
         let lqi = state_obj
             .get("linkquality")
             .and_then(Value::as_i64)
@@ -425,6 +631,9 @@ impl ZigbeeMqttBridge {
                 dev.battery_pct = Some(b);
             }
             dev.last_seen = Utc::now();
+            if dev.status == DeviceStatus::Offline {
+                dev.status = DeviceStatus::Online;
+            }
             self.persist_device(ctx, &dev).await;
         }
 
@@ -518,45 +727,96 @@ impl ZigbeeMqttBridge {
             )
             .await;
         }
-        for (prop, unit) in [
-            ("temperature", "°C"),
-            ("local_temperature", "°C"),
-            ("humidity", "%"),
-            ("power", "W"),
-            ("energy", "kWh"),
-            ("voltage", "V"),
-            ("current", "A"),
-            ("co2", "ppm"),
-            ("illuminance", "lx"),
-            ("battery", "%"),
-            ("linkquality", "lqi"),
-        ] {
-            if let Some(v) = state_obj.get(prop).and_then(Value::as_f64) {
+        // Every other reading; ones the device does not expose have no entity and are skipped.
+        let Some(values) = state_obj.as_object() else {
+            return;
+        };
+        for (prop, value) in values {
+            if let Some(v) = value.as_f64() {
                 let id = format!("sensor.{slug}_{prop}");
-                self.record_state_update(
-                    ctx,
-                    &id,
-                    format!("{v}"),
-                    Some(v),
-                    Some(json!({ "unit": unit })),
-                )
-                .await;
-            }
-        }
-        for prop in ["occupancy", "contact", "water_leak", "smoke", "tamper"] {
-            if let Some(b) = state_obj.get(prop).and_then(Value::as_bool) {
+                self.record_state_update(ctx, &id, format!("{v}"), Some(v), None)
+                    .await;
+            } else if let Some(on) = binary_state(prop, value) {
                 let id = format!("binary_sensor.{slug}_{prop}");
                 self.record_state_update(
                     ctx,
                     &id,
-                    if b { "on" } else { "off" }.to_string(),
-                    Some(if b { 1.0 } else { 0.0 }),
+                    if on { "on" } else { "off" }.to_string(),
+                    Some(if on { 1.0 } else { 0.0 }),
                     None,
                 )
                 .await;
             }
         }
     }
+}
+
+fn z2m_device_id(ieee: &str) -> String {
+    format!("z2m_{}", ieee.trim_start_matches("0x"))
+}
+
+/// Kinds and properties a device exposes, including the parts of a light or thermostat.
+fn expose_names<'a>(exposes: &'a [Value], out: &mut Vec<&'a str>) {
+    for exp in exposes {
+        for key in ["type", "property"] {
+            if let Some(v) = exp.get(key).and_then(Value::as_str) {
+                out.push(v);
+            }
+        }
+        if let Some(features) = exp.get("features").and_then(Value::as_array) {
+            expose_names(features, out);
+        }
+    }
+}
+
+/// On means "something is up". A door contact reports the opposite: true while it is shut.
+fn binary_state(prop: &str, value: &Value) -> Option<bool> {
+    let raw = match value {
+        Value::Bool(b) => *b,
+        Value::String(s) if s.eq_ignore_ascii_case("on") || s.eq_ignore_ascii_case("lock") => true,
+        Value::String(s) if s.eq_ignore_ascii_case("off") || s.eq_ignore_ascii_case("unlock") => {
+            false
+        }
+        _ => return None,
+    };
+    Some(if prop == "contact" { !raw } else { raw })
+}
+
+fn device_class(prop: &str) -> Option<&'static str> {
+    Some(match prop {
+        "contact" => "door",
+        "occupancy" => "motion",
+        "presence" => "presence",
+        "water_leak" => "moisture",
+        "smoke" => "smoke",
+        "tamper" => "tamper",
+        "battery_low" | "battery" => "battery",
+        "temperature" | "local_temperature" | "device_temperature" => "temperature",
+        "humidity" => "humidity",
+        "power" => "power",
+        "energy" => "energy",
+        "voltage" => "voltage",
+        "current" => "current",
+        "co2" => "carbon_dioxide",
+        "illuminance" => "illuminance",
+        "linkquality" => "signal_strength",
+        _ => return None,
+    })
+}
+
+/// About the device itself, not about the home.
+fn is_diagnostic(prop: &str) -> bool {
+    matches!(
+        prop,
+        "linkquality"
+            | "battery"
+            | "battery_low"
+            | "voltage"
+            | "tamper"
+            | "device_temperature"
+            | "power_outage_count"
+            | "update_available"
+    )
 }
 
 pub fn normalize_z2m_brightness(raw: f64) -> f64 {
@@ -653,25 +913,35 @@ pub fn slugify(input: &str) -> String {
 }
 
 pub fn parse_z2m_exposes(dev: &Value, dev_id: &str, _base_topic: &str) -> Vec<Entity> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    let now = Utc::now();
     let friendly = dev
         .get("friendly_name")
         .and_then(|v| v.as_str())
         .unwrap_or(dev_id);
-    let slug = slugify(friendly);
-    let Some(exposes) = dev
-        .pointer("/definition/exposes")
-        .and_then(|v| v.as_array())
-    else {
-        return out;
-    };
+    parse_z2m_exposes_as(dev, dev_id, &slugify(friendly), friendly)
+}
 
-    for exp in exposes {
-        collect_z2m_expose(exp, &slug, friendly, dev_id, now, &mut seen, &mut out);
+fn parse_z2m_exposes_as(dev: &Value, dev_id: &str, slug: &str, name: &str) -> Vec<Entity> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let now = Utc::now();
+    let exposes = dev
+        .pointer("/definition/exposes")
+        .and_then(|v| v.as_array());
+    for exp in exposes.into_iter().flatten() {
+        collect_z2m_expose(exp, slug, name, dev_id, now, &mut seen, &mut out);
     }
     out
+}
+
+fn reading_attributes(prop: &str) -> Value {
+    let mut attrs = json!({ "property": prop, "label": property_label(prop) });
+    if let Some(class) = device_class(prop) {
+        attrs["device_class"] = json!(class);
+    }
+    if is_diagnostic(prop) {
+        attrs["entity_category"] = json!("diagnostic");
+    }
+    attrs
 }
 
 fn collect_z2m_expose(
@@ -753,12 +1023,12 @@ fn collect_z2m_expose(
                     area_id: None,
                     bridge_id: "zigbee_mqtt".to_string(),
                     protocol: Protocol::Zigbee,
-                    name: format!("{friendly} {prop}"),
+                    name: format!("{friendly} {}", property_label(prop)),
                     domain: Domain::Sensor,
-                    state: "0".to_string(),
+                    state: "unknown".to_string(),
                     numeric_value: None,
                     unit,
-                    attributes: json!({ "property": prop }),
+                    attributes: reading_attributes(prop),
                     capabilities: vec![],
                     last_changed: now,
                     last_updated: now,
@@ -778,12 +1048,12 @@ fn collect_z2m_expose(
                     area_id: None,
                     bridge_id: "zigbee_mqtt".to_string(),
                     protocol: Protocol::Zigbee,
-                    name: format!("{friendly} {prop}"),
+                    name: format!("{friendly} {}", property_label(prop)),
                     domain: Domain::BinarySensor,
-                    state: "off".to_string(),
-                    numeric_value: Some(0.0),
+                    state: "unknown".to_string(),
+                    numeric_value: None,
                     unit: None,
-                    attributes: json!({ "property": prop }),
+                    attributes: reading_attributes(prop),
                     capabilities: vec![],
                     last_changed: now,
                     last_updated: now,
@@ -980,5 +1250,124 @@ impl ProtocolBridge for ZigbeeMqttBridge {
             started: true,
             message: format!("Zigbee2MQTT permit_join opened for {duration} s"),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use homemanager_core::CancellationToken;
+    use homemanager_core::bus::EventBus;
+    use homemanager_core::home::HomeBundle;
+    use homemanager_core::registry::StateRegistry;
+    use homemanager_db::memory::MemoryStore;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    const IEEE: &str = "0xa4c138773a52c993";
+
+    fn publish(topic: &str, payload: &str) -> Vec<u8> {
+        let mut len = 2 + topic.len() + payload.len();
+        let mut out = vec![0x30];
+        loop {
+            let byte = u8::try_from(len % 128).unwrap();
+            len /= 128;
+            out.push(if len > 0 { byte | 0x80 } else { byte });
+            if len == 0 {
+                break;
+            }
+        }
+        out.extend_from_slice(&u16::try_from(topic.len()).unwrap().to_be_bytes());
+        out.extend_from_slice(topic.as_bytes());
+        out.extend_from_slice(payload.as_bytes());
+        out
+    }
+
+    fn device_list() -> String {
+        json!([{
+            "ieee_address": IEEE, "friendly_name": IEEE, "type": "EndDevice",
+            "definition": {
+                "vendor": "Tuya", "model": "ZTH01",
+                // Longer than the 10 KB the MQTT client takes by default.
+                "description": "x".repeat(40_000),
+                "exposes": [
+                    { "type": "numeric", "property": "temperature", "unit": "°C" },
+                    { "type": "numeric", "property": "humidity", "unit": "%" },
+                    { "type": "numeric", "property": "linkquality", "unit": "lqi" },
+                    { "type": "binary", "property": "contact" }
+                ]
+            }
+        }])
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn a_large_device_list_arrives_and_names_are_readable() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf).await.unwrap();
+            s.write_all(&[0x20, 2, 0, 0]).await.unwrap();
+            for msg in [
+                publish("zigbee2mqtt/bridge/devices", &device_list()),
+                publish(
+                    &format!("zigbee2mqtt/{IEEE}"),
+                    r#"{"temperature":21.5,"contact":true,"battery":80,"linkquality":120}"#,
+                ),
+                // The list comes again on every change and must not reset the readings.
+                publish("zigbee2mqtt/bridge/devices", &device_list()),
+            ] {
+                s.write_all(&msg).await.unwrap();
+            }
+            while s.read(&mut buf).await.is_ok_and(|n| n > 0) {}
+        });
+
+        let registry = StateRegistry::new(
+            EventBus::new(64),
+            HomeBundle {
+                areas: vec![],
+                automations: vec![],
+                scenes: vec![],
+            },
+        );
+        let ctx = BridgeContext {
+            registry: Arc::clone(&registry),
+            store: Arc::new(MemoryStore::new()),
+            shutdown: CancellationToken::new(),
+        };
+        let bridge = ZigbeeMqttBridge::new(ZigbeeMqttConfig {
+            enabled: true,
+            broker_host: "127.0.0.1".into(),
+            broker_port: port,
+            ..ZigbeeMqttConfig::default()
+        });
+        tokio::spawn(Arc::clone(&bridge).start(ctx.clone()));
+
+        let id = "sensor.door_sensor_c993_temperature";
+        for _ in 0..100 {
+            if registry
+                .get_entity(id)
+                .await
+                .is_some_and(|e| e.numeric_value.is_some())
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let device = registry.list_devices().await.remove(0);
+        // Contact counts as a door sensor before temperature does.
+        assert_eq!(device.name, "Door sensor");
+        assert_eq!(device.battery_pct, Some(80));
+        let entities = registry.list_entities().await;
+        let get = |id: &str| entities.iter().find(|e| e.id == id).cloned().unwrap();
+        let temp = get("sensor.door_sensor_c993_temperature");
+        assert_eq!(temp.name, "Door sensor Temperature");
+        assert_eq!(temp.numeric_value, Some(21.5));
+        assert_eq!(get("binary_sensor.door_sensor_c993_contact").state, "off");
+        assert_eq!(bridge.info().await.status, DeviceStatus::Online);
+        ctx.shutdown.cancel();
     }
 }

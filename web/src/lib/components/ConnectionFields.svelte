@@ -23,7 +23,7 @@
     {#if form.id === 'zigbee_mqtt'}
       <div class="cf-two">
         <Input label="User" optional bind:value={form.username} autocomplete="off" />
-        <Input label="Password" optional type="password" bind:value={form.password} autocomplete="new-password" />
+        <Input label="Password" optional type="password" bind:value={form.password} autocomplete="new-password" placeholder={form.hasPassword ? 'Saved, leave empty to keep it' : ''} />
       </div>
       <div><Button size="sm" variant="ghost" iconRight={more ? 'chevron-up' : 'chevron-down'} aria-expanded={more} onclick={() => (more = !more)}>More settings</Button></div>
       {#if more}
@@ -45,11 +45,11 @@
           <Input label="Address" bind:value={node.host} required placeholder="hallway-sensor.lan" />
           <Input label="Port" type="number" bind:value={node.port} required />
         </div>
-        <Input label="API password" optional type="password" bind:value={node.password} autocomplete="new-password" />
+        <Input label="Encryption key" optional bind:value={node.encryption_key} autocomplete="off" placeholder={node.has_secret ? 'Saved, leave empty to keep it' : ''} hint="In the YAML of the board under api, encryption, key" />
         <div><Button size="sm" variant="ghost" onclick={() => (form.nodes = form.nodes.filter((_, n) => n !== i))}>Remove board</Button></div>
       </fieldset>
     {/each}
-    <div><Button size="sm" variant="secondary" icon="plus" onclick={() => (form.nodes = [...form.nodes, { id: '', name: '', host: '', port: '6053', password: '', area_id: '' }])}>Add board</Button></div>
+    <div><Button size="sm" variant="secondary" icon="plus" onclick={() => (form.nodes = [...form.nodes, { id: '', name: '', host: '', port: '6053', password: '', encryption_key: '', area_id: '' }])}>Add board</Button></div>
   {/if}
 </div>
 

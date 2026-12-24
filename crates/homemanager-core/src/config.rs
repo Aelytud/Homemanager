@@ -25,6 +25,7 @@ pub struct Config {
     pub instance: InstanceConfig,
     pub home: HomeConfig,
     pub bridges: BridgesConfig,
+    pub ai: AiConfig,
 }
 
 impl Default for Config {
@@ -38,6 +39,7 @@ impl Default for Config {
             instance: InstanceConfig::default(),
             home: HomeConfig::default(),
             bridges: BridgesConfig::default(),
+            ai: AiConfig::default(),
         }
     }
 }
@@ -127,6 +129,16 @@ impl kronos_config::AppConfig for Config {
         v.section("home", |v| {
             v.check(!self.home.dir.as_os_str().is_empty(), "dir", "required");
         });
+        v.section("ai", |v| {
+            if self.ai.provider == AiProvider::Ollama {
+                v.check(!self.ai.model.is_empty(), "model", "required for ollama");
+                v.check(
+                    self.ai.base_url.starts_with("http"),
+                    "base_url",
+                    "must be an http:// or https:// URL",
+                );
+            }
+        });
         v.section("bridges", |v| {
             let z = &self.bridges.zigbee_mqtt;
             v.check(
@@ -164,6 +176,52 @@ impl kronos_config::AppConfig for Config {
     }
 }
 
+/// Who proposes dashboards besides the built-in rules.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AiProvider {
+    #[default]
+    None,
+    /// Claude over the Anthropic API; names of rooms and devices are sent there.
+    Anthropic,
+    /// A model on an own machine behind Ollama; nothing leaves the network.
+    Ollama,
+}
+
+/// Optional AI that lays out dashboards on request.
+#[derive(Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct AiConfig {
+    pub provider: AiProvider,
+    /// Empty = `claude-opus-5-6` for `anthropic`; required for `ollama`.
+    pub model: String,
+    /// Address of Ollama.
+    pub base_url: String,
+    /// For `anthropic`. Provide via `HOMEMANAGER_AI__API_KEY`.
+    pub api_key: Option<String>,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            provider: AiProvider::None,
+            model: String::new(),
+            base_url: "http://127.0.0.1:11434".to_string(),
+            api_key: None,
+        }
+    }
+}
+
+impl std::fmt::Debug for AiConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AiConfig")
+            .field("provider", &self.provider)
+            .field("model", &self.model)
+            .field("base_url", &self.base_url)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Protocol bridges.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -178,6 +236,31 @@ pub struct BridgesConfig {
     pub esphome: EsphomeBridgeConfig,
     #[serde(default)]
     pub nut: NutBridgeConfig,
+    #[serde(default)]
+    pub discovery: DiscoveryConfig,
+}
+
+/// Finding boards and services by itself. Announcements (mDNS) only arrive in the same network
+/// segment: in a container without host networking, list the networks to look through.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct DiscoveryConfig {
+    pub enabled: bool,
+    /// Private networks searched at the start and every hour, e.g. `192.168.1.0/24` (/22 at most).
+    /// A person can start a search in the web interface without this.
+    pub networks: Vec<String>,
+    /// Host names asked in addition to the usual ones (`mosquitto`, `matter-server`, …).
+    pub hosts: Vec<String>,
+}
+
+impl Default for DiscoveryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            networks: Vec::new(),
+            hosts: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
@@ -321,6 +404,9 @@ pub struct EsphomeNodeConfig {
     /// Native API password (legacy `ESPHome` auth); empty = none.
     #[serde(default)]
     pub password: String,
+    /// `api: encryption: key:` of the board; empty = the board does not encrypt.
+    #[serde(default)]
+    pub encryption_key: String,
 }
 
 fn default_esphome_port() -> u16 {

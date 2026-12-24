@@ -45,7 +45,9 @@ printf '%s' 'a-password' | homemanager hash-password             # for auth.loca
 | `bridges.matter` | `enabled`, `ws_url` of `python-matter-server` |
 | `bridges.zigbee_mqtt` | `enabled`, `broker_host`, `broker_port`, `base_topic`, `ha_discovery_prefix`, `username`, `password` |
 | `bridges.zwave` | `enabled`, `ws_url` of Z-Wave JS UI |
-| `bridges.esphome` | `enabled`, `nodes[]` (`id`, `name`, `area_id`, `host`, `port`, `password`) |
+| `bridges.esphome` | `enabled`, `nodes[]` (`id`, `name`, `area_id`, `host`, `port`, `password`, `encryption_key`) |
+| `bridges.discovery` | `enabled` (default `true`), `networks[]` (e.g. `192.168.1.0/24`), `hosts[]`: finds brokers, servers and ESPHome boards. In Kubernetes without host network, mDNS does not reach the pod: list the home network under `networks` |
+| `ai` | `provider` (`none`, `anthropic`, `ollama`), `model`, `base_url` (Ollama), `api_key`: proposes dashboards on request. `anthropic` sends the names of rooms, devices, scenes and automations to Anthropic and uses `claude-opus-5-6` unless `model` is set (needs 30-day data retention); with `ollama` everything stays in the network. Without it, built-in rules do the layout. Set the key via `HOMEMANAGER_AI__API_KEY` |
 | `bridges.nut` | `enabled`, `host`, `port`, `poll_secs`: reads every UPS of a NUT server; the energy view shows it as a backup battery |
 | `bridges.simulator` | `enabled` (default `true`): simulated devices for demos and development |
 
