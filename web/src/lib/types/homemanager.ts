@@ -222,6 +222,14 @@ export interface EnergyFlow {
   hasSolar: boolean;
   hasGridMeter: boolean;
   batteries: EnergyBattery[];
+  /** Every solar meter on its own. */
+  arrays: EnergyArray[];
+}
+
+export interface EnergyArray {
+  entityId: string;
+  name: string;
+  watts: number;
 }
 
 export interface EnergyBattery {

@@ -112,9 +112,9 @@
   .ec-down { display: flex; flex-direction: column; }
   .ec-up span, .ec-down span { display: block; }
   .ec-down span { opacity: 0.6; }
-  .is-solar { background: var(--en-solar); }
-  .is-battery { background: var(--en-battery); }
-  .is-grid { background: var(--en-grid); }
+  .is-solar { background: var(--energy-solar); }
+  .is-battery { background: var(--energy-battery); }
+  .is-grid { background: var(--energy-grid); }
   .ec-x { display: flex; margin: var(--space-2) 0 0 var(--axis); font-size: 12px; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
   .ec-x span { flex: 1; min-width: 0; white-space: nowrap; overflow: visible; }
 </style>

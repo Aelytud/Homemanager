@@ -24,8 +24,19 @@ pub struct EnergyFlow {
     pub metered: bool,
     pub has_solar: bool,
     pub has_grid_meter: bool,
+    /// Every solar meter on its own, largest output first.
+    pub arrays: Vec<EnergyArray>,
     /// Every battery on its own: storage (solar, house) and backup (UPS).
     pub batteries: Vec<EnergyBattery>,
+}
+
+/// One solar array or inverter.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnergyArray {
+    pub entity_id: String,
+    pub name: String,
+    pub watts: f64,
 }
 
 /// What a battery is for: storage takes part in the power flow of the home, a backup only steps in
@@ -128,6 +139,18 @@ pub fn live_flow(entities: &[Entity]) -> EnergyFlow {
         || grid.is_some()
         || battery_charge_w + battery_discharge_w > 0.0
         || plugs > 0.0;
+    let mut arrays: Vec<EnergyArray> = entities
+        .iter()
+        .filter(|e| has_role(e, "solar", "sensor.solar_power"))
+        .filter_map(|e| {
+            Some(EnergyArray {
+                entity_id: e.id.clone(),
+                name: e.name.clone(),
+                watts: round1(watts(e)?.max(0.0)),
+            })
+        })
+        .collect();
+    arrays.sort_by(|a, b| b.watts.total_cmp(&a.watts));
     let (grid_import_w, grid_export_w) =
         split_sign(grid.unwrap_or(home_w + battery_charge_w - solar_w - battery_discharge_w));
 
@@ -144,6 +167,7 @@ pub fn live_flow(entities: &[Entity]) -> EnergyFlow {
         metered,
         has_solar: solar.is_some(),
         has_grid_meter: grid.is_some(),
+        arrays,
         batteries,
     }
 }

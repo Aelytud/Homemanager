@@ -50,6 +50,16 @@
   let query = $state('');
   let selection = $state<(string | number)[]>([]);
   let selectedEntityId = $state<string | null>(null);
+  // The topology links to a device; its first entity opens.
+  const linkedDevice = page.url.searchParams.get('device');
+  let linkUsed = false;
+  $effect(() => {
+    if (!linkedDevice || linkUsed) return;
+    const first = entities.find((e) => e.deviceId === linkedDevice);
+    if (!first) return;
+    linkUsed = true;
+    selectedEntityId = first.id;
+  });
   let historyPoints = $state<number[]>([]);
   let historyLabels = $state<string[]>([]);
 

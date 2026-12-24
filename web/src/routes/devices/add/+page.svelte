@@ -6,7 +6,7 @@
    */
   import { onDestroy, untrack } from 'svelte';
   import { page } from '$app/state';
-  import { Button, Callout, Input, PageHeader, PageLayout, Select, errorMessage, pushToast } from '@aelytud/kronos-ui';
+  import { Button, Callout, ChoiceGrid, Input, PageHeader, PageLayout, Select, errorMessage, pushToast } from '@aelytud/kronos-ui';
   import ConnectionFields from '$lib/components/ConnectionFields.svelte';
   import { homeApi } from '$lib/api/homemanager.js';
   import { ConnectionForm, connectionProblem, slug } from '$lib/connection.svelte.js';
@@ -22,6 +22,14 @@
     { id: 'nut', name: 'UPS or rack battery', what: 'A UPS or NAS that shares its state over NUT', via: 'Only the address is needed; the UPS shows up by itself.' }
   ] as const;
   type KindId = (typeof KINDS)[number]['id'];
+
+  const kinds = $derived(
+    KINDS.map((k) => {
+      const b = getBridges().find((x) => x.id === k.id);
+      const state = b?.status === 'online' ? `Connected, ${b.deviceCount} ${b.deviceCount === 1 ? 'device' : 'devices'}` : 'Connection fails';
+      return { id: k.id, title: k.name, description: k.what, meta: b?.enabled ? state : undefined };
+    })
+  );
 
   const wanted = page.url.searchParams.get('kind');
   let kindId = $state<KindId>(KINDS.find((k) => k.id === wanted)?.id ?? 'zigbee_mqtt');
@@ -160,16 +168,7 @@
     <Callout tone="info" word="Not allowed">Only people who manage devices and connections can add devices.</Callout>
   {:else}
     <div class="ad">
-      <nav class="ad-kinds" aria-label="Kind of device">
-        {#each KINDS as k (k.id)}
-          {@const b = getBridges().find((x) => x.id === k.id)}
-          <button type="button" aria-current={k.id === kindId ? 'true' : undefined} onclick={() => (kindId = k.id)}>
-            <b>{k.name}</b>
-            <span>{k.what}</span>
-            {#if b?.enabled}<small class:is-bad={b.status !== 'online'}>{b.status === 'online' ? `Connected, ${b.deviceCount} ${b.deviceCount === 1 ? 'device' : 'devices'}` : 'Connection fails'}</small>{/if}
-          </button>
-        {/each}
-      </nav>
+      <ChoiceGrid label="Kind of device" columns={1} searchable={false} items={kinds} value={kindId} onchange={(id) => (kindId = id as KindId)} />
 
       <div class="ad-work">
         {#if kindId === 'esphome'}
@@ -242,14 +241,7 @@
 
 <style>
   .ad { display: grid; grid-template-columns: minmax(260px, 360px) minmax(0, 1fr); gap: var(--space-8); align-items: start; }
-  .ad-kinds { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
-  .ad-kinds button { display: flex; flex-direction: column; align-items: flex-start; padding: var(--space-3); border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--ink-muted); font: inherit; font-size: 13px; line-height: 19px; text-align: left; cursor: pointer; }
-  .ad-kinds button:hover { background: var(--hover); }
-  .ad-kinds button[aria-current] { background: var(--bg-200); }
-  .ad-kinds button:focus-visible, .ad-change:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-  .ad-kinds b { font-size: 14px; line-height: 20px; font-weight: 600; color: var(--ink); }
-  .ad-kinds small { font-size: 13px; color: var(--ink); }
-  .ad-kinds small.is-bad, .ad-fail { color: var(--danger); }
+  .ad-fail { color: var(--danger); }
   .ad-work h2 { margin: 0 0 var(--space-1); font-size: 16px; line-height: 24px; font-weight: 600; }
   .ad-work > p { margin: 0 0 var(--space-4); max-width: 68ch; font-size: 14px; line-height: 21px; color: var(--ink-muted); }
   .ad-work > form:not(.ad-item) { display: flex; flex-direction: column; gap: var(--space-4); max-width: 560px; }

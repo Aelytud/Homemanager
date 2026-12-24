@@ -52,7 +52,7 @@
   .bl { display: inline-flex; align-items: center; white-space: nowrap; }
   .bl-pct { width: 52px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .bl-bar { width: 120px; height: 14px; padding: 2px; border: 1px solid var(--ink-muted); }
-  .bl-bar span { display: block; height: 100%; background: var(--en-battery); }
+  .bl-bar span { display: block; height: 100%; background: var(--energy-battery); }
   .bl-bar.is-low span { background: var(--danger); }
   @media (max-width: 720px) { .bl-bar { display: none; } }
 </style>

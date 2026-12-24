@@ -1,12 +1,11 @@
 <script lang="ts">
-  import { AreaChart, Button, Callout, PageHeader, PageLayout, Table, TimeRangePicker, errorMessage, type AreaSeries, type RangeOption, type TableColumn } from '@aelytud/kronos-ui';
+  import { EnergyFlow, AreaChart, Button, Callout, PageHeader, PageLayout, Table, TimeRangePicker, errorMessage, type AreaSeries, type RangeOption, type TableColumn } from '@aelytud/kronos-ui';
   import { getEnergy, getOverview, refreshEnergy, refreshOverview } from '$lib/state/home.svelte.js';
   import { untrack } from 'svelte';
   import { session } from '$lib/state/session.svelte.js';
   import BatteryTable from '$lib/components/BatteryTable.svelte';
-  import EnergyBalance from '$lib/components/EnergyBalance.svelte';
   import EnergyChart from '$lib/components/EnergyChart.svelte';
-  import { kwh, watts } from '$lib/energy.js';
+  import { energyParts, kwh, watts } from '$lib/energy.js';
   import type { EnergyDeviceBreakdown } from '$lib/types/homemanager.js';
 
   let range = $state<'day' | 'week' | 'month'>('day');
@@ -134,7 +133,7 @@
     {#if energy && flow && t && metered}
       <section>
         <h2>Right now</h2>
-        <EnergyBalance {flow} devices={energy.byDevice} />
+        <EnergyFlow {...energyParts(flow, energy.byDevice)} />
       </section>
 
       <section>

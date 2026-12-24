@@ -27,13 +27,12 @@
    * one tap per action, a room opens into a full sheet. The same card renders in the app
    * and on the display; only the surrounding colours and sizes differ.
    */
-  import { Button, CodeEditor, Dialog, Icon, Switch } from '@aelytud/kronos-ui';
+  import { Button, CodeEditor, Dialog, EnergyFlow, Icon, Switch, TempStepper, TrendChart } from '@aelytud/kronos-ui';
   import { getContext } from 'svelte';
   import CustomCard from './CustomCard.svelte';
-  import EnergyBalance from './EnergyBalance.svelte';
-  import TrendChart from './TrendChart.svelte';
   import { api } from '$lib/api/client.js';
-  import { entityIcon, formatRunDetail, formatRunStatus, isControllable, isRunError, stateText } from '$lib/entity.js';
+  import { energyParts } from '$lib/energy.js';
+  import { entityCurrentTemp, entityIcon, entityTargetTemp, formatRunDetail, formatRunStatus, isControllable, isRunError, stateText } from '$lib/entity.js';
   import {
     getAreas,
     getAutomations,
@@ -51,7 +50,6 @@
   import RoomSheet from '$lib/tiles/RoomSheet.svelte';
   import RoomTile from '$lib/tiles/RoomTile.svelte';
   import SceneButton from '$lib/tiles/SceneButton.svelte';
-  import TempStepper from '$lib/tiles/TempStepper.svelte';
 
   interface Props {
     card: HomeCardItem;
@@ -59,6 +57,7 @@
   }
   let { card, h }: Props = $props();
 
+  let flowH = $state(0);
   const kind = $derived(KIND_ALIASES[card.kind] ?? card.kind);
   const entities = $derived(getEntities());
   const areas = $derived(getAreas());
@@ -224,7 +223,7 @@
     {#if target}
       {@render head(card.title || target.name, String(target.attributes?.action ?? target.state))}
       <div class="hc-climate">
-        <TempStepper entity={target} size={Math.max(48, Math.min(72, h * 11))} />
+        <TempStepper target={entityTargetTemp(target) ?? 20} current={entityCurrentTemp(target)} size={Math.max(48, Math.min(72, h * 11))} onchange={(t) => target && void run(target, 'set_temperature', { temperature: t })} />
       </div>
     {:else}
       {@render head(card.title || 'Climate')}
@@ -237,11 +236,8 @@
   <section class="hc">
     {@render head(card.title, energy && metered ? `${(energy.flow.homeW / 1000).toFixed(2)} kW now` : undefined, '/energy')}
     {#if energy && metered}
-      <div class="hc-grow">
-        <EnergyBalance flow={energy.flow} devices={energy.byDevice} />
-        {#if h >= 4 && energy.flow.batteries.length}
-          <p class="hc-batteries">{energy.flow.batteries.filter((b) => b.socPct !== null).map((b) => `${b.name} ${Math.round(b.socPct ?? 0)} %`).join(', ')}</p>
-        {/if}
+      <div class="hc-flow" bind:clientHeight={flowH}>
+        <EnergyFlow {...energyParts(energy.flow, energy.byDevice, Math.max(2, Math.floor((flowH - 20) / 64)))} fit={Math.max(160, flowH)} />
       </div>
     {:else}
       {@render empty('No power meter yet', 'Connect a meter, a smart plug or your inverter and the flow shows up here.', '/energy', 'How to connect one')}
@@ -396,10 +392,11 @@
   .hc-code-frame { display: flex; flex: 1; min-height: 240px; padding: var(--space-4); border-radius: 16px; background: var(--tile-bg, var(--bg-100)); box-shadow: inset 0 0 0 1px var(--line); }
   .hc-grow { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: safe center; }
   .hc-grow > :global(*) { width: 100%; }
-  .hc-batteries { margin: var(--space-4) 0 0; font-size: 14px; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
   .hc-empty { margin: 0; color: var(--ink-muted); font-size: 14px; }
 
 
+  .hc-flow { flex: 1; min-height: 0; overflow: hidden; }
+  .hc-climate :global(.u-tstep) { --btn-fit: clamp(40px, min(15cqi, 26cqh), 84px); --val-fit: clamp(26px, min(13cqi, 30cqh), 88px); }
   .hc-climate { container-type: size; min-height: 0; display: flex; flex-direction: column; justify-content: center; gap: var(--space-4); flex: 1; }
 
   .hc-scenes { display: grid; gap: var(--space-3); height: 100%; min-height: 0; overflow: hidden; }
@@ -434,6 +431,8 @@
   .hc-list-time { width: 44px; flex: none; font-size: 13px; color: var(--ink-subtle); font-variant-numeric: tabular-nums; }
   .hc-bad { font-size: 12px; color: var(--danger); }
 
-  .hc-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: var(--space-3); overflow: hidden; min-height: 0; grid-auto-rows: minmax(120px, 1fr); --tile-bg: var(--tile-well, var(--bg-200)); --tile-well: var(--bg-100); }
+  .hc-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: var(--space-3); overflow: hidden; min-height: 0; grid-auto-rows: minmax(120px, 1fr); --tile-bg: transparent; --tile-well: color-mix(in srgb, var(--ink) 8%, transparent); }
+  /* Inside a card a device needs no surface of its own. */
+  .hc-tiles :global(.u-tile) { min-height: 0; padding: 0; }
   .hc-big { margin: 0; font-size: 28px; font-weight: 300; }
 </style>

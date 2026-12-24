@@ -2,7 +2,7 @@
   /** How a battery went lately: the load behind a backup, the charge of a storage. */
   import { api } from '$lib/api/client.js';
   import type { EnergyBattery } from '$lib/types/homemanager.js';
-  import TrendChart from './TrendChart.svelte';
+  import { TrendChart } from '@aelytud/kronos-ui';
 
   interface Props {
     battery: EnergyBattery;

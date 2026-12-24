@@ -25,9 +25,6 @@
   background: var(--bg-100);
 }
 
-/* Fixed meaning in every chart: where power comes from. */
-:root { --en-solar: oklch(0.76 0.15 78); --en-battery: oklch(0.67 0.11 155); --en-grid: oklch(0.55 0.065 248); --en-on: oklch(0.18 0.02 90); --en-on-grid: oklch(0.99 0 0); }
-
 /* Plain ruled table for settings and readings; it takes the full width. */
 .hm-cell small { display: block; font-size: 13px; line-height: 18px; font-weight: 400; color: var(--ink-muted); }
 .hm-cell b { font-weight: 500; }
