@@ -340,6 +340,7 @@
         {zones}
         fitKey="{mapNodes.length}:{room}:{issues}"
         activeNodeId={selected || null}
+        onclear={() => (selected = '')}
         legend={[
           { label: 'Reachable', speed: '1g', state: 'active' },
           { label: 'Weak signal, low battery or unstable', speed: '1g', state: 'degraded' },
