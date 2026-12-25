@@ -27,13 +27,24 @@
 
 /* Plain ruled table for settings and readings; it takes the full width. */
 .hm-cell small { display: block; font-size: 13px; line-height: 18px; font-weight: 400; color: var(--ink-muted); }
-.hm-cell b { font-weight: 500; }
+.hm-cell b { display: block; font-weight: 500; }
 .hm-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line-strong); font-size: 14px; line-height: 20px; }
 .hm-list > li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-6); padding: var(--space-3) 0; border-bottom: 1px solid var(--line); }
+
+/* Rows in one box: what it is on the left, what can be done on the right. */
+.hm-rows { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--radius-lg); font-size: 14px; line-height: 20px; }
+.hm-rows > li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3) var(--space-6); padding: var(--space-3) var(--space-4); }
+.hm-rows > li + li { border-top: 1px solid var(--line); }
+.hm-rows > li > :first-child { min-width: 0; }
+.hm-rows > li > :last-child:not(:first-child) { flex: none; }
 
 @media (max-width: 960px) {
   .h-form-grid,
   .h-rule-row {
     grid-template-columns: 1fr;
   }
+}
+
+@media (max-width: 760px) {
+  .hm-rows > li { flex-wrap: wrap; }
 }

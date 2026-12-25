@@ -6,12 +6,16 @@
 
 use serde_json::{Value, json};
 
-use crate::model::{Device, Entity};
+use serde::Serialize;
+
+use crate::model::{Area, Device, Entity};
 
 /// Device metadata: the name was typed by a person.
 pub const META_CUSTOM_NAME: &str = "custom_name";
 /// Device metadata: the room (or "no room") was chosen by a person.
 pub const META_CUSTOM_AREA: &str = "custom_area";
+/// Device metadata: when it was seen for the first time.
+pub const META_JOINED: &str = "joined_at";
 /// Device metadata: found, but nobody has looked at it yet.
 pub const META_NEW: &str = "is_new";
 /// Device metadata: the name the bridge would use; readings carry it as a prefix.
@@ -45,6 +49,7 @@ pub fn is_machine_name(name: &str) -> bool {
 pub fn property_label(prop: &str) -> String {
     let known = match prop {
         "linkquality" => "Signal strength",
+        "battery_soc" | "soc" => "Charge",
         "battery_low" => "Battery low",
         "local_temperature" => "Temperature",
         "device_temperature" => "Device temperature",
@@ -144,6 +149,96 @@ pub fn unique_name<'a>(base: &str, taken: impl Iterator<Item = &'a str>) -> Stri
         .unwrap_or_else(|| base.to_string())
 }
 
+/// Rooms people have, with the words that stand for them in device names (English and German).
+const ROOMS: [(&str, &[&str]); 16] = [
+    (
+        "Living room",
+        &["living room", "living", "lounge", "wohnzimmer"],
+    ),
+    ("Kitchen", &["kitchen", "küche", "kueche"]),
+    ("Dining room", &["dining room", "dining", "esszimmer"]),
+    ("Bedroom", &["bedroom", "schlafzimmer"]),
+    ("Kids room", &["kids room", "nursery", "kinderzimmer"]),
+    ("Guest room", &["guest room", "gästezimmer"]),
+    ("Bathroom", &["bathroom", "bath", "badezimmer", "bad"]),
+    ("Toilet", &["toilet", "wc"]),
+    (
+        "Office",
+        &["office", "study", "büro", "buero", "arbeitszimmer"],
+    ),
+    (
+        "Hallway",
+        &["hallway", "hall", "corridor", "entrance", "flur", "eingang"],
+    ),
+    (
+        "Laundry room",
+        &["laundry room", "laundry", "utility room", "waschküche"],
+    ),
+    ("Attic", &["attic", "loft", "dachboden"]),
+    ("Basement", &["basement", "cellar", "keller"]),
+    ("Garage", &["garage"]),
+    (
+        "Terrace",
+        &["terrace", "patio", "terrasse", "balcony", "balkon"],
+    ),
+    ("Garden", &["garden", "backyard", "garten"]),
+];
+
+/// The room a device name speaks of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RoomGuess {
+    /// Id of the room; `None` when it does not exist yet.
+    pub id: Option<String>,
+    pub name: String,
+}
+
+/// `Hallway-lamp_2` as ` hallway lamp 2 `, so that whole words can be looked up.
+fn words(text: &str) -> String {
+    let spaced: String = text
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect();
+    let joined: Vec<&str> = spaced.split_whitespace().collect();
+    format!(" {} ", joined.join(" ").to_lowercase())
+}
+
+/// Finds the room in a name such as "Kitchen ceiling" or "`bad_heizung`". An existing room wins,
+/// also under another word for it.
+pub fn guess_room(name: &str, areas: &[Area]) -> Option<RoomGuess> {
+    let name = words(name);
+    let existing = |a: &Area| RoomGuess {
+        id: Some(a.id.clone()),
+        name: a.name.clone(),
+    };
+    if let Some(a) = areas
+        .iter()
+        .filter(|a| !a.name.trim().is_empty() && name.contains(&words(&a.name)))
+        .max_by_key(|a| a.name.len())
+    {
+        return Some(existing(a));
+    }
+    // The first room word counts: "Kitchen light garden side" hangs in the kitchen.
+    let (label, terms) = ROOMS
+        .iter()
+        .filter_map(|(label, terms)| {
+            let at = terms.iter().filter_map(|t| name.find(&words(t))).min()?;
+            Some((at, (label, terms)))
+        })
+        .min_by_key(|(at, _)| *at)?
+        .1;
+    let same = areas.iter().find(|a| {
+        let area = words(&a.name);
+        terms.iter().any(|t| area.contains(&words(t)))
+    });
+    Some(same.map_or_else(
+        || RoomGuess {
+            id: None,
+            name: (*label).to_string(),
+        },
+        existing,
+    ))
+}
+
 /// Folds what a bridge reports into what is known: name and room chosen by people stay.
 #[must_use]
 pub fn adopt_device(existing: Option<&Device>, mut new: Device) -> Device {
@@ -151,6 +246,7 @@ pub fn adopt_device(existing: Option<&Device>, mut new: Device) -> Device {
     let Some(old) = existing else {
         set(&mut new.metadata, META_SOURCE_NAME, json!(source));
         set(&mut new.metadata, META_NEW, json!(true));
+        set(&mut new.metadata, META_JOINED, json!(chrono::Utc::now()));
         return new;
     };
     let mut meta = old.metadata.as_object().cloned().unwrap_or_default();
@@ -171,6 +267,52 @@ pub fn adopt_device(existing: Option<&Device>, mut new: Device) -> Device {
     new.lqi = new.lqi.or(old.lqi);
     new.battery_pct = new.battery_pct.or(old.battery_pct);
     new
+}
+
+/// What a new meter measures, when its name says so: "Solar roof", "Grid meter", "House battery".
+/// Only asked once; the person can change it at the device, and a cleared role stays cleared.
+fn guess_energy_role(e: &Entity) -> Option<&'static str> {
+    let property = e.attributes.get("property").and_then(Value::as_str)?;
+    let name = words(&e.name);
+    let any = |list: &[&str]| list.iter().any(|w| name.contains(&format!(" {w} ")));
+    let storage = any(&[
+        "house battery",
+        "home battery",
+        "solar battery",
+        "powerwall",
+        "hausspeicher",
+        "batteriespeicher",
+        "stromspeicher",
+    ]);
+    match (property, e.unit.as_deref()) {
+        // One total per device; the single phases of a meter would count twice.
+        ("power", Some("W" | "kW")) if storage => Some("battery"),
+        ("battery_soc" | "soc" | "battery", Some("%")) if storage => Some("battery_soc"),
+        ("power", Some("W" | "kW"))
+            if any(&[
+                "solar",
+                "pv",
+                "photovoltaic",
+                "photovoltaik",
+                "balkonkraftwerk",
+            ]) =>
+        {
+            Some("solar")
+        }
+        ("power", Some("W" | "kW"))
+            if any(&[
+                "grid",
+                "grid meter",
+                "smart meter",
+                "electricity meter",
+                "stromzähler",
+                "hauptzähler",
+            ]) =>
+        {
+            Some("grid")
+        }
+        _ => None,
+    }
 }
 
 /// The same for one reading or switch of `device`.
@@ -195,6 +337,12 @@ pub fn adopt_entity(existing: Option<&Entity>, device: Option<&Device>, mut new:
                 set(&mut new.attributes, key, v.clone());
             }
         }
+    }
+    if existing.is_none()
+        && new.attributes.get("energy_role").is_none()
+        && let Some(role) = guess_energy_role(&new)
+    {
+        set(&mut new.attributes, "energy_role", json!(role));
     }
     if new.area_id.is_none() && !custom_area {
         new.area_id = device.and_then(|d| d.area_id.clone());
@@ -262,6 +410,64 @@ mod tests {
             "lastChanged": Utc::now(), "lastUpdated": Utc::now()
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_new_meter_knows_what_it_measures() {
+        let meter = |name: &str, property: &str, unit: &str| {
+            let mut e = entity(name);
+            e.unit = Some(unit.to_string());
+            e.attributes = json!({ "property": property });
+            e
+        };
+        let role = |e: &Entity| e.attributes.get("energy_role").cloned();
+        for (name, property, unit, expected) in [
+            ("Solar roof Power", "power", "W", Some("solar")),
+            ("Grid meter Power", "power", "W", Some("grid")),
+            ("House battery Power", "power", "W", Some("battery")),
+            (
+                "House battery Charge",
+                "battery_soc",
+                "%",
+                Some("battery_soc"),
+            ),
+            ("Solar roof Energy", "energy", "kWh", None),
+            ("Grid meter Power phase a", "power_phase_a", "W", None),
+            ("Gridley lamp Power", "power", "W", None),
+            ("Kitchen fridge Power", "power", "W", None),
+        ] {
+            let e = adopt_entity(None, None, meter(name, property, unit));
+            assert_eq!(role(&e), expected.map(|r| json!(r)), "{name}");
+        }
+        // Somebody chose "none": it is not guessed again.
+        let cleared = meter("Solar roof Power", "power", "W");
+        let again = adopt_entity(Some(&cleared), None, cleared.clone());
+        assert_eq!(role(&again), None);
+    }
+
+    #[test]
+    fn a_name_tells_the_room() {
+        let area = |id: &str, name: &str| Area {
+            id: id.into(),
+            name: name.into(),
+            floor: "ground".into(),
+            icon: None,
+        };
+        let areas = [
+            area("bath", "Bathroom"),
+            area("a", "Anna"),
+            area("mb", "Master bedroom"),
+        ];
+        let id = |n: &str| guess_room(n, &areas).and_then(|g| g.id);
+        assert_eq!(id("bathroom_mirror").as_deref(), Some("bath"));
+        assert_eq!(id("Bad Heizung").as_deref(), Some("bath"));
+        assert_eq!(id("Anna desk lamp").as_deref(), Some("a"));
+        assert_eq!(id("Bedroom blind").as_deref(), Some("mb"));
+        // Part of another word is no room.
+        assert_eq!(guess_room("Badge reader", &areas), None);
+        assert_eq!(guess_room("Smart plug 3", &areas), None);
+        let new = guess_room("Kitchen counter", &areas).unwrap();
+        assert_eq!((new.id, new.name.as_str()), (None, "Kitchen"));
     }
 
     #[test]

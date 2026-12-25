@@ -138,15 +138,19 @@
 
       <section>
         <h2>{period}</h2>
-        <dl class="en-bill">
-          {#each bill as c (c.name)}
-            <div><dt>{c.name}</dt><dd>{kwh(c.v)}</dd></div>
-          {/each}
-          {#if flow.hasSolar}
-            <div><dt>Covered without the grid</dt><dd>{Math.round(t.selfSufficiencyPct)} %</dd></div>
-          {/if}
-        </dl>
-        {#if hasEnergy}<EnergyChart {buckets} />{/if}
+        {#if hasEnergy}
+          <EnergyChart {buckets} />
+          <dl class="en-bill">
+            {#each bill as c (c.name)}
+              <div><dt>{c.name}</dt><dd>{kwh(c.v)}</dd></div>
+            {/each}
+            {#if flow.hasSolar}
+              <div><dt>Covered without the grid</dt><dd>{Math.round(t.selfSufficiencyPct)} %</dd></div>
+            {/if}
+          </dl>
+        {:else}
+          <p class="en-none">Nothing recorded for this time yet. The first hour shows up once it is over.</p>
+        {/if}
       </section>
     {/if}
 
@@ -183,9 +187,10 @@
 <style>
   .en { display: flex; flex-direction: column; gap: var(--space-10, 40px); }
   .en h2 { margin: 0 0 var(--space-4); font-size: 16px; line-height: 24px; font-weight: 600; }
-  .en-bill { display: flex; flex-wrap: wrap; margin: 0 0 var(--space-6); border-top: 1px solid var(--line-strong); border-bottom: 1px solid var(--line-strong); }
-  .en-bill > div { flex: 1 1 150px; padding: var(--space-3) var(--space-4) var(--space-3) 0; }
-  .en-bill dt { font-size: 13px; color: var(--ink-muted); }
-  .en-bill dd { margin: 0; font-size: 18px; line-height: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .en-bill { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); column-gap: var(--space-10, 40px); margin: var(--space-6) 0 0; font-size: 14px; line-height: 20px; }
+  .en-bill > div { display: flex; justify-content: space-between; gap: var(--space-4); padding: var(--space-3) 0; border-bottom: 1px solid var(--line); }
+  .en-bill dt { color: var(--ink-muted); }
+  .en-bill dd { margin: 0; font-variant-numeric: tabular-nums; }
+  .en-none { margin: 0; font-size: 14px; line-height: 20px; color: var(--ink-muted); }
   .en-missing { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin: 0; font-size: 14px; color: var(--ink-muted); }
 </style>

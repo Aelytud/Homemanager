@@ -1,519 +1,151 @@
 <script lang="ts">
+  import { Button, ConfirmDialog, Dropdown, EmptyState, PageHeader, PageLayout, Table, Tabs, errorMessage, pushToast, type TabItem, type TableColumn } from '@aelytud/kronos-ui';
   import AutomationCard from '$lib/components/AutomationCard.svelte';
-  import {
-    Button,
-    Card,
-    ConfirmDialog,
-    Drawer,
-    EmptyState,
-    Input,
-    PageHeader,
-    PageLayout,
-    Select,
-    Tabs,
-    Switch,
-    Table,
-    errorMessage,
-    pushToast,
-    type TabItem,
-    type TableColumn
-  } from '@aelytud/kronos-ui';
-  import { formatRunDetail, formatRunStatus } from '$lib/entity.js';
+  import AutomationEditor from '$lib/components/AutomationEditor.svelte';
+  import SceneEditor from '$lib/components/SceneEditor.svelte';
+  import { formatRunDetail, formatRunStatus, plainName } from '$lib/entity.js';
+  import { activateScene, getAutomations, getEntities, getRuns, getScenes, removeAutomation, removeScene } from '$lib/state/home.svelte.js';
   import { session } from '$lib/state/session.svelte.js';
-  import {
-    activateScene,
-    getAutomations,
-    getEntities,
-    getRuns,
-    getScenes,
-    removeAutomation,
-    removeScene,
-    saveAutomation,
-    saveScene
-  } from '$lib/state/home.svelte.js';
-  import type {
-    ActionDef,
-    AutomationItem,
-    AutomationRunItem,
-    SceneEntityTarget,
-    SceneItem,
-    TriggerDef
-  } from '$lib/types/homemanager.js';
+  import type { AutomationItem, AutomationRunItem, SceneItem } from '$lib/types/homemanager.js';
 
   let tab = $state('automations');
 
   const automations = $derived(getAutomations());
   const scenes = $derived(getScenes());
   const runs = $derived(getRuns());
-  const entities = $derived(getEntities());
-
   const canTrigger = $derived(session.can('automations.trigger'));
   const canWrite = $derived(session.can('automations.write'));
 
-  const subNavItems = $derived<TabItem[]>([
+  const tabs = $derived<TabItem[]>([
     { value: 'automations', label: 'Automations', count: automations.length },
     { value: 'scenes', label: 'Scenes', count: scenes.length },
     { value: 'runs', label: 'Run history', count: runs.length }
   ]);
 
-  // Structured automation editor state
-  let autoDrawerOpen = $state(false);
-  let autoIsNew = $state(true);
-  let draftAuto = $state<AutomationItem>({
-    id: '',
-    name: '',
-    description: '',
-    enabled: true,
-    triggers: [{ type: 'state', entity_id: '', to: 'on' }],
-    conditions: [],
-    actions: [{ type: 'log', level: 'info', message: '' }]
-  });
-  let savingAuto = $state(false);
-  let deleteAutoTarget = $state<AutomationItem | null>(null);
+  let autoOpen = $state(false);
+  let autoItem = $state.raw<AutomationItem | null>(null);
+  let sceneOpen = $state(false);
+  let sceneItem = $state.raw<SceneItem | null>(null);
+  let deleting = $state.raw<{ kind: 'automation' | 'scene'; id: string; name: string } | null>(null);
 
-  // Structured scene editor state
-  let sceneDrawerOpen = $state(false);
-  let sceneIsNew = $state(true);
-  let draftScene = $state<SceneItem>({
-    id: '',
-    name: '',
-    description: '',
-    entities: [{ entity_id: '', action: 'turn_on', params: { brightness: 60 } }]
-  });
-  let savingScene = $state(false);
-  let deleteSceneTarget = $state<SceneItem | null>(null);
-
-  const entityOptions = $derived(
-    entities.map((e) => ({ value: e.id, label: `${e.name} (${e.id})` }))
-  );
-
-  function openNewAutomation(): void {
-    autoIsNew = true;
-    draftAuto = {
-      id: '',
-      name: '',
-      description: '',
-      enabled: true,
-      triggers: [
-        {
-          type: 'state',
-          entity_id: entities[0]?.id ?? '',
-          to: 'on'
-        }
-      ],
-      conditions: [],
-      actions: [{ type: 'log', level: 'info', message: 'Automation executed' }]
-    };
-    autoDrawerOpen = true;
+  function editAutomation(item: AutomationItem | null): void {
+    autoItem = item;
+    autoOpen = true;
   }
-
-  function openEditAutomation(item: AutomationItem): void {
-    autoIsNew = false;
-    draftAuto = structuredClone(item);
-    autoDrawerOpen = true;
+  function editScene(item: SceneItem | null): void {
+    sceneItem = item;
+    sceneOpen = true;
   }
-
-  function addTrigger(): void {
-    draftAuto.triggers = [
-      ...draftAuto.triggers,
-      { type: 'state', entity_id: entities[0]?.id ?? '', to: 'on' }
-    ];
-  }
-
-  function changeTriggerType(index: number, nextType: string): void {
-    const entityId = entities[0]?.id ?? 'sensor.home_power';
-    let next: TriggerDef;
-    if (nextType === 'numeric_state') {
-      next = { type: 'numeric_state', entity_id: entityId, above: 100 };
-    } else if (nextType === 'time') {
-      next = { type: 'time', at: '20:00' };
-    } else if (nextType === 'event') {
-      next = { type: 'event', event_type: 'scene_activated' };
-    } else {
-      next = { type: 'state', entity_id: entityId, to: 'on' };
-    }
-    draftAuto.triggers = draftAuto.triggers.map((t, i) => (i === index ? next : t));
-  }
-
-  function addAction(): void {
-    draftAuto.actions = [
-      ...draftAuto.actions,
-      { type: 'call_service', entity_id: entities[0]?.id ?? '', action: 'turn_on', params: {} }
-    ];
-  }
-
-  function changeActionType(index: number, nextType: string): void {
-    let next: ActionDef;
-    if (nextType === 'activate_scene') {
-      next = { type: 'activate_scene', scene_id: scenes[0]?.id ?? '' };
-    } else if (nextType === 'delay') {
-      next = { type: 'delay', seconds: 5 };
-    } else if (nextType === 'log') {
-      next = { type: 'log', level: 'info', message: '' };
-    } else {
-      next = { type: 'call_service', entity_id: entities[0]?.id ?? '', action: 'turn_on', params: {} };
-    }
-    draftAuto.actions = draftAuto.actions.map((a, i) => (i === index ? next : a));
-  }
-
-  async function submitAutomation(): Promise<void> {
-    if (!draftAuto.name.trim()) return;
-    savingAuto = true;
+  async function remove(): Promise<void> {
+    const d = deleting;
+    deleting = null;
+    if (!d) return;
     try {
-      await saveAutomation(draftAuto, autoIsNew);
-      autoDrawerOpen = false;
-      pushToast({
-        title: autoIsNew ? 'Automation created' : 'Automation updated',
-        tone: 'success'
-      });
+      await (d.kind === 'scene' ? removeScene(d.id) : removeAutomation(d.id));
+      pushToast({ title: `${d.name} deleted` });
     } catch (err) {
       pushToast({ title: errorMessage(err), tone: 'danger' });
-    } finally {
-      savingAuto = false;
     }
   }
 
-  function openNewScene(): void {
-    sceneIsNew = true;
-    draftScene = {
-      id: '',
-      name: '',
-      description: '',
-      entities: [
-        {
-          entity_id: entities.find((e) => e.domain === 'light')?.id ?? entities[0]?.id ?? '',
-          action: 'turn_on',
-          params: {}
-        }
-      ]
-    };
-    sceneDrawerOpen = true;
-  }
-
-  function openEditScene(item: SceneItem): void {
-    sceneIsNew = false;
-    draftScene = structuredClone(item);
-    sceneDrawerOpen = true;
-  }
-
-  function addSceneTarget(): void {
-    const next: SceneEntityTarget = {
-      entity_id: entities[0]?.id ?? '',
-      action: 'turn_on',
-      params: {}
-    };
-    draftScene.entities = [...draftScene.entities, next];
-  }
-
-  async function submitScene(): Promise<void> {
-    if (!draftScene.name.trim()) return;
-    savingScene = true;
+  let starting = $state('');
+  async function start(s: SceneItem): Promise<void> {
+    starting = s.id;
     try {
-      await saveScene(draftScene, sceneIsNew);
-      sceneDrawerOpen = false;
-      pushToast({
-        title: sceneIsNew ? 'Scene created' : 'Scene updated',
-        tone: 'success'
-      });
+      await activateScene(s.id);
     } catch (err) {
-      pushToast({ title: errorMessage(err), tone: 'danger' });
+      pushToast({ title: `${s.name} did not start: ${errorMessage(err)}`, tone: 'danger' });
     } finally {
-      savingScene = false;
+      starting = '';
     }
+  }
+  /** "Living room TV, Living room lamp and 2 more" */
+  function members(s: SceneItem): string {
+    const names = s.entities.map((t) => {
+      const e = getEntities().find((x) => x.id === t.entity_id);
+      return e ? plainName(e) : 'a device that is gone';
+    });
+    return names.length > 4 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', ');
   }
 
   const runColumns: TableColumn<AutomationRunItem>[] = [
-    { key: 'executedAt', label: 'When', width: '160px', mono: true, text: (r) => r.executedAt.slice(0, 19).replace('T', ' ') },
+    { key: 'executedAt', label: 'When', width: '160px', text: (r) => new Date(r.executedAt).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) },
     { key: 'automationName', label: 'Automation', sortable: true, text: (r) => r.automationName },
-    { key: 'triggerSource', label: 'Trigger', text: (r) => r.triggerSource },
-    { key: 'status', label: 'Status', text: (r) => formatRunStatus(r.status) },
+    { key: 'triggerSource', label: 'Started by', text: (r) => r.triggerSource },
+    { key: 'status', label: 'Result', text: (r) => formatRunStatus(r.status) },
     { key: 'detail', label: 'Detail', truncate: true, text: (r) => formatRunDetail(r.detail) }
   ];
 </script>
 
 <PageLayout>
   {#snippet header()}
-    <PageHeader
-      breadcrumbs={[{ label: 'Automation & devices' }]}
-      title="Automations & scenes"
-      description="Create event-driven automations and multi-device scenes with visual rules."
-    >
+    <PageHeader breadcrumbs={[{ label: 'Automation & devices' }]} title="Automations & scenes">
       {#snippet actions()}
         {#if canWrite && tab === 'automations'}
-          <Button size="sm" variant="primary" icon="plus" onclick={openNewAutomation}>New automation</Button>
+          <Button variant="primary" icon="plus" onclick={() => editAutomation(null)}>New automation</Button>
         {:else if canWrite && tab === 'scenes'}
-          <Button size="sm" variant="primary" icon="plus" onclick={openNewScene}>New scene</Button>
+          <Button variant="primary" icon="plus" onclick={() => editScene(null)}>New scene</Button>
         {/if}
       {/snippet}
     </PageHeader>
   {/snippet}
 
-  <Tabs items={subNavItems} bind:value={tab} />
+  <Tabs items={tabs} bind:value={tab} />
 
   {#if tab === 'automations'}
     {#if automations.length === 0}
-      <EmptyState title="No automations yet" description="Create your first trigger-and-action rule." />
+      <EmptyState title="No automations yet" description="For example: turn on the hallway light when somebody walks in at night." />
     {:else}
-      <div class="h-auto-list">
+      <div class="au-list">
         {#each automations as auto (auto.id)}
-          <AutomationCard {auto} {canTrigger} {canWrite} onedit={() => openEditAutomation(auto)} ondelete={() => (deleteAutoTarget = auto)} />
+          <AutomationCard {auto} {canTrigger} {canWrite} onedit={() => editAutomation(auto)} ondelete={() => (deleting = { kind: 'automation', id: auto.id, name: auto.name })} />
         {/each}
       </div>
     {/if}
   {:else if tab === 'scenes'}
     {#if scenes.length === 0}
-      <EmptyState title="No scenes yet" description="Group entity targets into a reusable scene." />
+      <EmptyState title="No scenes yet" description="A scene brings several devices into a state with one press." />
     {:else}
-      <div class="h-room-grid">
+      <ul class="hm-rows">
         {#each scenes as scene (scene.id)}
-          <Card title={scene.name} description={scene.description}>
-            <div class="h-scene-foot">
-              <span class="h-scene-count">{scene.entities.length} target{scene.entities.length === 1 ? '' : 's'}</span>
-              <div class="h-scene-acts">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  icon="zap"
-                  disabled={!canTrigger}
-                  onclick={() => void activateScene(scene.id)}
-                >
-                  Activate
-                </Button>
-                {#if canWrite}
-                  <Button size="sm" variant="ghost" icon="pencil" onclick={() => openEditScene(scene)}>
-                    Edit
-                  </Button>
-                  <Button size="sm" variant="ghost" icon="trash" onclick={() => (deleteSceneTarget = scene)}>
-                    Delete
-                  </Button>
-                {/if}
-              </div>
+          <li class="au-scene">
+            <div><b>{scene.name}</b><span>{scene.description || members(scene)}</span></div>
+            <div class="au-acts">
+              <Button size="sm" variant="secondary" icon="play" loading={starting === scene.id} disabled={!canTrigger} onclick={() => void start(scene)}>Start</Button>
+              {#if canWrite}
+                <Dropdown align="end" items={[{ label: 'Edit', onSelect: () => editScene(scene) }, { separator: true }, { label: 'Delete', danger: true, onSelect: () => (deleting = { kind: 'scene', id: scene.id, name: scene.name }) }]}>
+                  {#snippet trigger({ toggle })}<Button size="sm" variant="ghost" icon="more-horizontal" aria-label="More for {scene.name}" onclick={toggle} />{/snippet}
+                </Dropdown>
+              {/if}
             </div>
-          </Card>
+          </li>
         {/each}
-      </div>
+      </ul>
     {/if}
   {:else}
     <Table columns={runColumns} rows={runs}>
-      {#snippet empty()}
-        <EmptyState title="No runs recorded yet" description="Trigger an automation to see execution history." />
-      {/snippet}
+      {#snippet empty()}Nothing has run yet.{/snippet}
     </Table>
   {/if}
 </PageLayout>
 
-<Drawer
-  bind:open={autoDrawerOpen}
-  size="lg"
-  title={autoIsNew ? 'Create automation' : `Edit ${draftAuto.name}`}
->
-  <div class="h-drawer-form">
-    <div class="h-form-grid">
-      <Input label="Name" bind:value={draftAuto.name} required placeholder="Evening living room" />
-      <Input label="Description" bind:value={draftAuto.description} placeholder="Optional summary" />
-    </div>
-    <Switch label="Automation enabled" bind:checked={draftAuto.enabled} />
-
-    <div class="h-drawer-group">
-      <div class="h-drawer-head">
-        <strong class="u-type-label">Triggers</strong>
-        <Button size="sm" variant="ghost" icon="plus" onclick={addTrigger}>Add trigger</Button>
-      </div>
-      {#each draftAuto.triggers as trig, idx (idx)}
-        <div class="h-rule-row">
-          <Select
-            label="Type"
-            value={trig.type}
-            options={[
-              { value: 'state', label: 'Entity state' },
-              { value: 'numeric_state', label: 'Numeric threshold' },
-              { value: 'time', label: 'Time of day' },
-              { value: 'event', label: 'Event' }
-            ]}
-            onchange={(v) => changeTriggerType(idx, v)}
-          />
-          {#if trig.type === 'state'}
-            <div class="h-form-grid">
-              <Select label="Entity" bind:value={trig.entity_id} options={entityOptions} />
-              <Input label="Target state" bind:value={trig.to} placeholder="on" />
-            </div>
-          {:else if trig.type === 'numeric_state'}
-            <div class="h-form-grid">
-              <Select label="Entity" bind:value={trig.entity_id} options={entityOptions} />
-              <Input
-                label="Above"
-                type="number"
-                value={trig.above != null ? String(trig.above) : ''}
-                onchange={(e) => {
-                  const val = (e.currentTarget as HTMLInputElement).value;
-                  trig.above = val ? Number(val) : null;
-                }}
-              />
-            </div>
-          {:else if trig.type === 'time'}
-            <Input label="Time (HH:MM)" bind:value={trig.at} placeholder="20:00" />
-          {:else}
-            <Input label="Event type" bind:value={trig.event_type} placeholder="scene_activated" />
-          {/if}
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            icon="trash"
-            disabled={draftAuto.triggers.length <= 1}
-            onclick={() => (draftAuto.triggers = draftAuto.triggers.filter((_, i) => i !== idx))}
-          />
-        </div>
-      {/each}
-    </div>
-
-    <div class="h-drawer-group">
-      <div class="h-drawer-head">
-        <strong class="u-type-label">Actions</strong>
-        <Button size="sm" variant="ghost" icon="plus" onclick={addAction}>Add action</Button>
-      </div>
-      {#each draftAuto.actions as act, idx (idx)}
-        <div class="h-rule-row">
-          <Select
-            label="Action"
-            value={act.type}
-            options={[
-              { value: 'call_service', label: 'Control entity' },
-              { value: 'activate_scene', label: 'Activate scene' },
-              { value: 'delay', label: 'Delay' },
-              { value: 'log', label: 'Log message' }
-            ]}
-            onchange={(v) => changeActionType(idx, v)}
-          />
-          {#if act.type === 'call_service'}
-            <div class="h-form-grid">
-              <Select label="Entity" bind:value={act.entity_id} options={entityOptions} />
-              <Select
-                label="Command"
-                bind:value={act.action}
-                options={[
-                  { value: 'turn_on', label: 'Turn on' },
-                  { value: 'turn_off', label: 'Turn off' },
-                  { value: 'toggle', label: 'Toggle' },
-                  { value: 'lock', label: 'Lock' },
-                  { value: 'unlock', label: 'Unlock' }
-                ]}
-              />
-            </div>
-          {:else if act.type === 'activate_scene'}
-            <Select
-              label="Scene"
-              bind:value={act.scene_id}
-              options={scenes.map((s) => ({ value: s.id, label: s.name }))}
-            />
-          {:else if act.type === 'delay'}
-            <Input
-              label="Seconds"
-              type="number"
-              value={String(act.seconds)}
-              onchange={(e) => (act.seconds = Number((e.currentTarget as HTMLInputElement).value || '1'))}
-            />
-          {:else}
-            <Input label="Log message" bind:value={act.message} placeholder="Executed automation" />
-          {/if}
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            icon="trash"
-            disabled={draftAuto.actions.length <= 1}
-            onclick={() => (draftAuto.actions = draftAuto.actions.filter((_, i) => i !== idx))}
-          />
-        </div>
-      {/each}
-    </div>
-
-  </div>
-  {#snippet footer()}
-    <Button variant="ghost" onclick={() => (autoDrawerOpen = false)}>Cancel</Button>
-    <Button variant="primary" loading={savingAuto} disabled={!draftAuto.name.trim()} onclick={() => void submitAutomation()}>
-      Save automation
-    </Button>
-  {/snippet}
-</Drawer>
-
-<Drawer
-  bind:open={sceneDrawerOpen}
-  size="md"
-  title={sceneIsNew ? 'Create scene' : `Edit ${draftScene.name}`}
->
-  <div class="h-drawer-form">
-    <div class="h-form-grid">
-      <Input label="Name" bind:value={draftScene.name} required placeholder="Movie night" />
-      <Input label="Description" bind:value={draftScene.description} placeholder="Optional description" />
-    </div>
-    <div class="h-drawer-group">
-      <div class="h-drawer-head">
-        <strong class="u-type-label">Entity targets</strong>
-        <Button size="sm" variant="ghost" icon="plus" onclick={addSceneTarget}>Add target</Button>
-      </div>
-      {#each draftScene.entities as target, idx (idx)}
-        <div class="h-rule-row">
-          <Select label="Command" bind:value={target.action} options={[
-            { value: 'turn_on', label: 'Turn on' },
-            { value: 'turn_off', label: 'Turn off' },
-            { value: 'lock', label: 'Lock' },
-            { value: 'set_position', label: 'Set position' }
-          ]} />
-          <Select label="Entity" bind:value={target.entity_id} options={entityOptions} />
-          <Button
-            size="sm"
-            variant="ghost"
-            icon="trash"
-            disabled={draftScene.entities.length <= 1}
-            onclick={() => (draftScene.entities = draftScene.entities.filter((_, i) => i !== idx))}
-          />
-        </div>
-      {/each}
-    </div>
-  </div>
-  {#snippet footer()}
-    <Button variant="ghost" onclick={() => (sceneDrawerOpen = false)}>Cancel</Button>
-    <Button variant="primary" loading={savingScene} disabled={!draftScene.name.trim()} onclick={() => void submitScene()}>
-      Save scene
-    </Button>
-  {/snippet}
-</Drawer>
+<AutomationEditor bind:open={autoOpen} item={autoItem} />
+<SceneEditor bind:open={sceneOpen} item={sceneItem} />
 
 <ConfirmDialog
-  open={deleteAutoTarget !== null}
-  title="Delete automation"
-  description={`Remove "${deleteAutoTarget?.name ?? ''}"?`}
+  open={deleting !== null}
+  title={`Delete ${deleting?.name ?? ''}?`}
+  description={deleting?.kind === 'scene' ? 'Automations that start this scene stop working.' : 'It does not run any more.'}
   confirmLabel="Delete"
   tone="danger"
-  onconfirm={() => {
-    const id = deleteAutoTarget?.id;
-    deleteAutoTarget = null;
-    if (id) void removeAutomation(id);
-  }}
-  onclose={() => (deleteAutoTarget = null)}
-/>
-
-<ConfirmDialog
-  open={deleteSceneTarget !== null}
-  title="Delete scene"
-  description={`Remove "${deleteSceneTarget?.name ?? ''}"?`}
-  confirmLabel="Delete"
-  tone="danger"
-  onconfirm={() => {
-    const id = deleteSceneTarget?.id;
-    deleteSceneTarget = null;
-    if (id) void removeScene(id);
-  }}
-  onclose={() => (deleteSceneTarget = null)}
+  onconfirm={() => void remove()}
+  onclose={() => (deleting = null)}
 />
 
 <style>
-  .h-auto-list { display: flex; flex-direction: column; gap: var(--space-3); }
-  .h-scene-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
-  .h-scene-count { font-size: 12px; color: var(--violet); font-weight: 500; }
-  .h-scene-acts { display: flex; flex-wrap: wrap; gap: var(--space-2); }
-  .h-drawer-form { display: flex; flex-direction: column; gap: var(--space-4); }
-  .h-drawer-group { display: flex; flex-direction: column; gap: var(--space-2); }
-  .h-drawer-head { display: flex; align-items: center; justify-content: space-between; }
+  .au-list { display: flex; flex-direction: column; gap: var(--space-3); }
+  .au-scene { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); }
+  .au-scene b, .au-scene span { display: block; }
+  .au-scene span { font-size: 13px; line-height: 18px; color: var(--ink-muted); }
+  .au-acts { display: flex; align-items: center; gap: var(--space-2); flex: none; }
 </style>

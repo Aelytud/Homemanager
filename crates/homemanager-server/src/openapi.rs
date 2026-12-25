@@ -175,13 +175,33 @@ fn core_and_token_paths() -> Value {
                     "content": { "application/json": { "schema": {
                         "type": "object",
                         "properties": {
-                            "focus": { "type": "string", "enum": ["everyday", "climate", "energy", "display"], "default": "everyday" },
-                            "wish": { "type": "string", "maxLength": 500 },
-                            "ai": { "type": "boolean", "default": false }
+                            "options": {
+                                "type": "object",
+                                "properties": {
+                                    "size": { "type": "string", "enum": ["compact", "normal", "large"], "default": "normal" },
+                                    "show": { "type": "array", "items": { "type": "string" }, "description": "Groups to put on the page" },
+                                    "hide": { "type": "array", "items": { "type": "string" }, "description": "Groups to leave out" },
+                                    "skipRooms": { "type": "array", "items": { "type": "string" }, "description": "Ids of rooms to leave out" },
+                                    "without": { "type": "array", "items": { "type": "string" }, "description": "Single cards to leave out, as `kind` or `kind:id,id`" }
+                                }
+                            },
+                            "wish": { "type": "string", "maxLength": 500, "description": "Plain words, English or German" },
+                            "ai": { "type": "boolean", "default": false, "description": "Ask the configured AI for one more proposal" },
+                            "style": { "type": "string", "description": "Proposal the AI starts from" }
                         }
                     } } }
                 },
-                "responses": { "200": { "description": "Proposed widgets, a note and the source (rules or ai)" } }
+                "responses": { "200": { "description": "Finished layouts, and what was understood of the wish" } }
+            }
+        },
+        "/api/v1/dashboards/{id}/missing": {
+            "get": {
+                "tags": ["Dashboards"],
+                "operationId": "missingDevices",
+                "summary": "New devices that are not on the dashboard yet, with cards for them",
+                "x-required-permissions": ["home.read"],
+                "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+                "responses": { "200": { "description": "Devices and proposed widgets" } }
             }
         },
         "/api/v1/discovery": {
@@ -190,7 +210,7 @@ fn core_and_token_paths() -> Value {
                 "operationId": "listDiscovered",
                 "summary": "Boards and services found in the network that are not connected yet",
                 "x-required-permissions": ["bridges.read"],
-                "responses": { "200": { "description": "Found items, search state and suggested networks" } }
+                "responses": { "200": { "description": "Found items, the state of the search, and the networks searched with the reason for each" } }
             }
         },
         "/api/v1/discovery/scan": {
@@ -207,6 +227,54 @@ fn core_and_token_paths() -> Value {
                     } } }
                 },
                 "responses": { "200": { "description": "The search has started" } }
+            }
+        },
+        "/api/v1/discovery/settings": {
+            "put": {
+                "tags": ["Bridges"],
+                "operationId": "updateDiscoverySettings",
+                "summary": "Turn the search on or off, add networks, or stay away from some",
+                "x-required-permissions": ["bridges.manage"],
+                "requestBody": {
+                    "required": true,
+                    "content": { "application/json": { "schema": {
+                        "type": "object",
+                        "properties": {
+                            "enabled": { "type": "boolean", "description": "Search by itself" },
+                            "networks": { "type": "array", "items": { "type": "string" } },
+                            "exclude": { "type": "array", "items": { "type": "string" } }
+                        }
+                    } } }
+                },
+                "responses": { "200": { "description": "Saved" } }
+            }
+        },
+        "/api/v1/discovery/{id}/ignore": {
+            "put": {
+                "tags": ["Bridges"],
+                "operationId": "ignoreDiscovered",
+                "summary": "Do not show something that was found any more",
+                "x-required-permissions": ["bridges.manage"],
+                "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+                "responses": { "200": { "description": "Ignored" } }
+            },
+            "delete": {
+                "tags": ["Bridges"],
+                "operationId": "unignoreDiscovered",
+                "summary": "Show it again",
+                "x-required-permissions": ["bridges.manage"],
+                "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+                "responses": { "200": { "description": "Shown again" } }
+            }
+        },
+        "/api/v1/bridges/{id}/retry": {
+            "post": {
+                "tags": ["Bridges"],
+                "operationId": "retryBridge",
+                "summary": "Try a failed connection again now instead of waiting for the next attempt",
+                "x-required-permissions": ["bridges.manage"],
+                "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+                "responses": { "200": { "description": "The connection is tried" } }
             }
         },
         "/api/v1/discovery/{id}/add": {

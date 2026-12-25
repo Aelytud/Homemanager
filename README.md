@@ -14,7 +14,7 @@ Authentik proxy outpost, local accounts, API tokens), config and telemetry; Svel
 ```text
 crates/homemanager-core      config, model, home files, registry, automation engine
 crates/homemanager-db        state store: memory or PostgreSQL/TimescaleDB
-crates/homemanager-bridges   Matter, Zigbee2MQTT, Z-Wave JS, ESPHome, simulator
+crates/homemanager-bridges   Matter, Zigbee2MQTT, Z-Wave JS, ESPHome, NUT, discovery
 crates/homemanager-server    /api/v1 (REST + WebSocket)
 crates/homemanager-cli       the `homemanager` binary
 migrations/                  PostgreSQL schema
@@ -33,7 +33,7 @@ examples/                    homemanager*.yaml, home/ (areas, automations, scene
 ## Quick start
 
 ```bash
-cargo run --bin homemanager -- serve --config examples/homemanager.dev.yaml   # simulator, memory store
+cargo run --bin homemanager -- serve --config examples/homemanager.dev.yaml   # memory store
 (cd web && npm install && npm run dev)                                        # http://localhost:5173
 ```
 

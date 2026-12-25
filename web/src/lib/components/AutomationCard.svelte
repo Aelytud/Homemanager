@@ -5,7 +5,7 @@
    * matters most, Run (spins, then ticks) and a menu for edit and delete. Clicking the card edits.
    */
   import { Dropdown, Icon, Switch, type MenuItem } from '@aelytud/kronos-ui';
-  import { formatRunStatus, isRunError } from '$lib/entity.js';
+  import { formatRunStatus, isOpening, isRunError, plainName } from '$lib/entity.js';
   import { getEntities, getRuns, getScenes, toggleAutomation, triggerAutomation } from '$lib/state/home.svelte.js';
   import type { ActionDef, AutomationItem, ConditionDef, TriggerDef } from '$lib/types/homemanager.js';
 
@@ -18,7 +18,8 @@
   }
   let { auto, canTrigger, canWrite, onedit, ondelete }: Props = $props();
 
-  const name = (id: string) => getEntities().find((e) => e.id === id)?.name ?? id.split('.').pop()?.replaceAll('_', ' ') ?? id;
+  const find = (id: string) => getEntities().find((e) => e.id === id);
+  const name = (id: string) => (find(id) ? plainName(find(id)!) : undefined) ?? id.split('.').pop()?.replaceAll('_', ' ') ?? id;
   const word = (s: string) => s.replaceAll('_', ' ');
 
   function when(t: TriggerDef): string {
@@ -26,8 +27,14 @@
     if (t.type === 'event') return `${word(t.event_type)} happens`;
     if (t.type === 'numeric_state') return t.above != null ? `${name(t.entity_id)} goes above ${t.above}` : `${name(t.entity_id)} drops below ${t.below}`;
     if (t.entity_id === 'sun.sun') return t.to === 'below_horizon' ? 'the sun sets' : 'the sun rises';
-    if (t.to === 'on') return `${name(t.entity_id)} turns on`;
-    if (t.to === 'off') return `${name(t.entity_id)} turns off`;
+    const on = t.to === 'on';
+    if (on || t.to === 'off') {
+      const e = find(t.entity_id);
+      const cls = String(e?.attributes.device_class ?? '');
+      if (e && isOpening(e)) return `${name(t.entity_id)} ${on ? 'opens' : 'closes'}`;
+      if (cls === 'motion' || cls === 'occupancy') return `${name(t.entity_id)} ${on ? 'sees movement' : 'sees no movement'}`;
+      return `${name(t.entity_id)} turns ${t.to}`;
+    }
     return `${name(t.entity_id)} becomes ${word(t.to)}`;
   }
   function onlyIf(c: ConditionDef): string {
@@ -41,7 +48,9 @@
     if (a.type === 'log') return 'write a note to the log';
     if (a.type === 'activate_scene') return `start ${getScenes().find((s) => s.id === a.scene_id)?.name ?? 'a scene'}`;
     const verb: Record<string, string> = { turn_on: 'turn on', turn_off: 'turn off', toggle: 'toggle', lock: 'lock', unlock: 'unlock', set_brightness: 'dim', set_temperature: 'set', open: 'open', close: 'close' };
-    return `${verb[a.action] ?? word(a.action)} ${name(a.entity_id)}`;
+    const p = (a.params ?? {}) as { temperature?: number; brightness?: number };
+    const to = a.action === 'set_temperature' && p.temperature != null ? ` to ${p.temperature} °C` : a.action === 'set_brightness' && p.brightness != null ? ` to ${p.brightness} %` : '';
+    return `${verb[a.action] ?? word(a.action)} ${name(a.entity_id)}${to}`;
   }
   /** "turn on A", "turn on B" → "turn on A and B". */
   function mergeVerbs(xs: string[]): string[] {
@@ -102,7 +111,7 @@
       <span class="ac-rule">
         <em>When</em> {sentence.when}{#if sentence.cond}, <em>if</em> {sentence.cond}{/if}: {sentence.then}.
       </span>
-      <span class="ac-last" class:is-bad={Boolean(last && isRunError(last.status))}>{lastText}{last && isRunError(last.status) ? ` · ${formatRunStatus(last.status)}` : ''}{!auto.enabled ? ' · paused' : ''}</span>
+      <span class="ac-last" class:is-bad={Boolean(last && isRunError(last.status))}>{lastText}{last && isRunError(last.status) ? `, ${formatRunStatus(last.status).toLowerCase()}` : ''}{!auto.enabled ? ', paused' : ''}</span>
     </span>
   </button>
   <div class="ac-side">
@@ -127,8 +136,7 @@
   .ac-main { display: flex; align-items: flex-start; gap: var(--space-4); flex: 1; min-width: 0; padding: var(--space-4) 0 var(--space-4) var(--space-4); border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
   .ac-main:disabled { cursor: default; }
   .ac-main:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; border-radius: 12px; }
-  .ac-ic { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 10px; background: color-mix(in srgb, var(--accent) 16%, var(--bg-200)); color: var(--accent); transition: background-color 200ms ease, color 200ms ease; }
-  .ac.is-off .ac-ic { background: var(--bg-200); color: var(--ink-muted); }
+  .ac-ic { display: grid; place-items: center; flex: none; width: 20px; height: 20px; color: var(--ink-muted); }
   .ac-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .ac-text strong { font-size: 15px; line-height: 20px; font-weight: 600; }
   .ac-rule { font-size: 14px; line-height: 20px; color: var(--ink); text-wrap: pretty; }
@@ -152,7 +160,7 @@
 
   @media (max-width: 720px) {
     .ac { flex-direction: column; align-items: stretch; padding: var(--space-1) var(--space-1) var(--space-3); }
-    .ac-side { padding-left: calc(var(--space-8) * 2); }
+    .ac-side { padding-left: calc(var(--space-6) + var(--space-8)); }
   }
   @media (prefers-reduced-motion: reduce) { .ac-spin { animation-duration: 2s; } .ac-pop { animation: none; } }
 </style>

@@ -1,3 +1,4 @@
+import { relativeTime } from '@aelytud/kronos-ui';
 import type { BridgeConfigItem, BridgeItem } from '$lib/types/homemanager.js';
 
 export interface EspNode {
@@ -12,6 +13,7 @@ export interface EspNode {
   area_id: string;
 }
 
+const LOOPBACK = /127\.0\.0\.1|localhost|\[::1\]/;
 const port = (v: string, fallback: number) => Math.max(1, Math.min(65535, Number(v) || fallback));
 export const slug = (s: string): string => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
 
@@ -30,13 +32,13 @@ export class ConnectionForm {
   hasPassword = $state(false);
   nodes = $state<EspNode[]>([]);
 
-  load(bridge: BridgeItem, rec: BridgeConfigItem | undefined): void {
+  load(bridge: BridgeItem, rec: BridgeConfigItem | undefined, asStored = false): void {
     const c = rec?.config ?? {};
     const text = (v: unknown, fallback = '') => (typeof v === 'string' || typeof v === 'number' ? String(v) : fallback);
     this.id = bridge.id;
     this.enabled = rec?.enabled ?? bridge.enabled;
     // The built-in address is the server itself, where nothing of this runs: ask instead.
-    const own = (v: string): string => (/127\.0\.0\.1|localhost/.test(v) ? '' : v);
+    const own = (v: string): string => (!asStored && LOOPBACK.test(v) ? '' : v);
     this.url = own(rec?.endpoint ?? bridge.endpoint);
     this.host = own(text(bridge.id === 'zigbee_mqtt' ? c.broker_host : c.host));
     this.port = text(bridge.id === 'zigbee_mqtt' ? c.broker_port : c.port, bridge.id === 'nut' ? '3493' : '1883');
@@ -123,15 +125,30 @@ export function connectionState(b: BridgeItem): { word: string; tone?: 'success'
   return { word: 'Not connected', tone: 'danger' };
 }
 
+const SERVER: Record<string, string> = { matter: 'Matter server', zwave: 'Z-Wave JS server', zigbee_mqtt: 'MQTT broker', nut: 'UPS or NAS' };
+
+/** "Since 14:03, next try in 40 seconds" for a connection that does not stand. */
+export function connectionSince(b: BridgeItem): string {
+  if (!b.failingSince) return '';
+  const at = new Date(b.failingSince);
+  const today = at.toDateString() === new Date().toDateString();
+  const since = today ? at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : at.toLocaleDateString([], { day: 'numeric', month: 'long' });
+  const left = b.nextTry ? Date.parse(b.nextTry) - Date.now() : 0;
+  return `Since ${since}${left > 1000 ? `, next try ${relativeTime(b.nextTry!)}` : ''}`;
+}
+
 /** What went wrong with a connection, in words a person can act on. */
 export function connectionProblem(b: BridgeItem): string {
   const d = b.detail;
-  const where = b.endpoint.replace(/^\w+:\/\//, '');
+  const where = b.endpoint.replace(/^\w+:\/\//, '').replace(/\/.*$/, '');
   if (/lookup|not known|resolve|dns/i.test(d)) return `The network knows no device called “${where.replace(/[:/].*$/, '')}”. Check the name or use the IP address.`;
+  if (/encryption key/i.test(d)) return 'The board encrypts its connection. Enter its encryption key, in its YAML under api, encryption, key.';
+  // A broker says "Connection refused, NotAuthorized", so this comes before the closed port.
+  if (/not ?auth|authenti|bad ?user|credential|password|login/i.test(d)) return `${where} refuses the user name or password.`;
+  if (/refused/i.test(d) && LOOPBACK.test(where))
+    return `Nothing runs at ${where}, which is this server itself. Enter the address of your ${SERVER[b.id] ?? 'server'}, or turn this off if you have none.`;
   if (/refused/i.test(d)) return `The device answers, but nothing runs on ${where}. Check the port and that the service is started.`;
   if (/unreachable|no route/i.test(d)) return `There is no way to ${where}. Is it in another network or blocked by the firewall?`;
   if (/time.?out|elapsed/i.test(d)) return `${where} does not answer. Is it switched on and in the same network?`;
-  if (/encryption key/i.test(d)) return 'The board encrypts its connection. Enter its encryption key, in its YAML under api, encryption, key.';
-  if (/auth|credential|password|login/i.test(d)) return `${where} refuses the user name or password.`;
   return d || `No connection to ${where}.`;
 }

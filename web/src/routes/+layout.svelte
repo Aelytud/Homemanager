@@ -1,9 +1,11 @@
 <script lang="ts">
   import {
+    Button,
     Callout,
     EmptyState,
     KronosShell,
     PageLayout,
+    Skeleton,
     ToastViewport,
     keyboardActions, installKeyNav,
     kronosApps,
@@ -18,8 +20,11 @@
   import { untrack, type Snippet } from 'svelte';
   import { page } from '$app/state';
   import { goto, onNavigate } from '$app/navigation';
+  import { alertsOf } from '$lib/alerts.js';
   import { api } from '$lib/api/client.js';
+  import { connectionProblem, integrationName } from '$lib/connection.svelte.js';
   import { formatRunDetail, formatRunStatus, isRunError } from '$lib/entity.js';
+  import { discovery } from '$lib/state/discovery.svelte.js';
   import { session } from '$lib/state/session.svelte.js';
   import {
     connectWs,
@@ -28,6 +33,8 @@
     getDevices,
     getEntities,
     getOverview,
+    getPhase,
+    getProblem,
     getRuns,
     isWsConnected,
     refreshAll
@@ -75,21 +82,66 @@
       )
   );
 
-  let readIds = $state<Set<string>>(new Set());
-  let dismissedIds = $state<Set<string>>(new Set());
+  // What was read or closed stays that way after a reload.
+  const stored = (key: string): Set<string> => {
+    try {
+      const v: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
+      return new Set(Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
+    } catch {
+      return new Set();
+    }
+  };
+  const READ = 'homemanager:notifications:read';
+  const CLOSED = 'homemanager:notifications:closed';
+  let readIds = $state<Set<string>>(stored(READ));
+  let dismissedIds = $state<Set<string>>(stored(CLOSED));
+  $effect(() => {
+    try {
+      localStorage.setItem(READ, JSON.stringify([...readIds].slice(-300)));
+      localStorage.setItem(CLOSED, JSON.stringify([...dismissedIds].slice(-300)));
+    } catch {
+      // Private mode: kept until the page is closed.
+    }
+  });
 
   const notifications = $derived.by<NotificationItem[]>(() => {
     const items: NotificationItem[] = [];
     for (const b of getBridges()) {
       if (b.enabled && (b.status === 'offline' || b.status === 'degraded')) {
         items.push({
-          id: `bridge:${b.id}`,
-          title: `${b.name} ${b.status}`,
-          detail: b.detail || undefined,
-          time: Date.parse(b.lastUpdated) || Date.now(),
+          id: `bridge:${b.id}:${b.failingSince ?? ''}`,
+          title: `${integrationName(b.id)} does not connect`,
+          detail: connectionProblem(b),
+          time: Date.parse(b.failingSince ?? b.lastUpdated) || Date.now(),
           tone: b.status === 'offline' ? 'danger' : 'warning',
-          status: b.status,
           href: '/integrations'
+        });
+      }
+    }
+    if (session.can('bridges.manage')) {
+      const found = discovery.items;
+      if (found.length) {
+        items.push({
+          id: `found:${found.map((f) => f.id).sort().join()}`,
+          title: found.length === 1 ? `Found: ${found[0]!.name}` : `Found ${found.length} things to connect`,
+          detail: found.length === 1 ? found[0]!.detail : [...new Set(found.map((f) => f.name))].slice(0, 3).join(', ') + (found.length > 3 ? ' and more' : ''),
+          time: Math.max(...found.map((f) => Date.parse(f.firstSeen) || 0)),
+          tone: 'info',
+          href: '/devices'
+        });
+      }
+    }
+    if (session.can('devices.manage')) {
+      const fresh = getDevices().filter((d) => d.metadata.is_new === true);
+      if (fresh.length) {
+        items.push({
+          // A new id when one more joins, so it is shown again.
+          id: `new:${fresh.map((d) => d.id).sort().join().slice(0, 40)}:${fresh.length}`,
+          title: fresh.length === 1 ? `New device: ${fresh[0]!.name}` : `${fresh.length} new devices`,
+          detail: 'Check the name and choose a room.',
+          time: Math.max(...fresh.map((d) => Date.parse(d.lastSeen) || 0)),
+          tone: 'info',
+          href: '/devices'
         });
       }
     }
@@ -97,53 +149,34 @@
       if (d.status === 'offline' || d.status === 'degraded') {
         items.push({
           id: `device:${d.id}`,
-          title: `${d.name} is ${d.status}`,
-          detail: `${d.protocol} · ${d.model}`,
+          title: d.status === 'offline' ? `${d.name} does not answer` : `${d.name} has a bad connection`,
           time: Date.parse(d.lastSeen) || Date.now(),
           tone: d.status === 'offline' ? 'danger' : 'warning',
-          status: d.status,
-          href: '/devices'
+          href: `/devices?device=${encodeURIComponent(d.id)}`
         });
       }
       if (typeof d.batteryPct === 'number' && d.batteryPct < 15) {
         items.push({
           id: `battery:${d.id}`,
           title: `Battery low: ${d.name}`,
-          detail: `${d.batteryPct} % remaining`,
+          detail: `${d.batteryPct} % left`,
           time: Date.parse(d.lastSeen) || Date.now(),
           tone: 'warning',
-          href: '/devices'
+          href: `/devices?device=${encodeURIComponent(d.id)}`
         });
       }
     }
-    for (const e of getEntities()) {
-      const cls = String(e.attributes?.device_class ?? '');
-      if (e.domain === 'lock' && e.state !== 'locked') {
-        items.push({
-          id: `entity:${e.id}`,
-          title: `${e.name} is unlocked`,
-          time: Date.parse(e.lastChanged) || Date.now(),
-          tone: 'warning',
-          href: '/devices'
-        });
-      } else if (e.domain === 'binary_sensor' && cls.includes('door') && e.state === 'on') {
-        items.push({
-          id: `entity:${e.id}`,
-          title: `${e.name} is open`,
-          time: Date.parse(e.lastChanged) || Date.now(),
-          tone: 'warning',
-          href: '/devices'
-        });
-      } else if (e.unit === 'ppm' && (e.numericValue ?? 0) >= 1000) {
-        items.push({
-          id: `entity:${e.id}`,
-          title: `${e.name} high (${Math.round(e.numericValue ?? 0)} ppm)`,
-          detail: 'Open a window to ventilate.',
-          time: Date.parse(e.lastChanged) || Date.now(),
-          tone: 'warning',
-          href: '/devices'
-        });
-      }
+    for (const a of alertsOf(getEntities())) {
+      // Batteries are named above, by device.
+      if (a.icon === 'battery') continue;
+      items.push({
+        id: `entity:${a.entity.id}:${a.urgent ? a.entity.lastChanged : ''}`,
+        title: a.text,
+        detail: a.detail,
+        time: Date.parse(a.entity.lastChanged) || Date.now(),
+        tone: a.urgent ? 'danger' : 'warning',
+        href: `/devices?device=${encodeURIComponent(a.entity.deviceId)}`
+      });
     }
     for (const r of getRuns().filter((run) => isRunError(run.status)).slice(0, 5)) {
       items.push({
@@ -162,22 +195,35 @@
       .sort((a, b) => b.time - a.time);
   });
 
+  /** The server did not answer at all; tried again every few seconds. */
+  let unreachable = $state(false);
+  let again: ReturnType<typeof setTimeout> | undefined;
+
+  async function start(): Promise<void> {
+    clearTimeout(again);
+    let user = session.user;
+    try {
+      // +layout.ts normally resolves the session before this component mounts.
+      user ??= await session.load();
+      unreachable = false;
+    } catch {
+      unreachable = true;
+      again = setTimeout(() => void start(), 4000);
+      return;
+    }
+    if (!user) {
+      if (!isLogin) void goto(`/login?return_to=${encodeURIComponent(page.url.pathname + page.url.search)}`);
+      return;
+    }
+    void api.get<InstanceInfo>('/api/v1/instance').then((r) => (instance = r), () => undefined);
+    void refreshAll();
+    connectWs();
+  }
   $effect(() => {
     if (isLogin) return;
-    // +layout.ts normally resolves the session before this component mounts.
-    const user = untrack(() => session.user);
-    void (user ? Promise.resolve(user) : session.load()).then((p) => {
-      if (!p && !isLogin) {
-        void goto(`/login?return_to=${encodeURIComponent(page.url.pathname + page.url.search)}`);
-        return;
-      }
-      if (p) {
-        void api.get<InstanceInfo>('/api/v1/instance').then((r) => (instance = r));
-        void refreshAll();
-        connectWs();
-      }
-    });
+    untrack(() => void start());
     return () => {
+      clearTimeout(again);
       disconnectWs();
     };
   });
@@ -301,7 +347,15 @@
   onNavigate(pageTransition);
 </script>
 
-{#if isLogin || isDisplay}
+{#snippet waiting(title: string, text: string)}
+  <EmptyState {title} description={text}>
+    {#snippet action()}<Button variant="secondary" onclick={() => void start()}>Try again</Button>{/snippet}
+  </EmptyState>
+{/snippet}
+
+{#if unreachable && !isLogin}
+  <main class="la-out">{@render waiting('Homemanager does not answer', 'The server may be restarting. This page tries again by itself.')}</main>
+{:else if isLogin || isDisplay}
   {@render children()}
 {:else}
   <KronosShell
@@ -345,6 +399,10 @@
           description="Ask a Homemanager administrator to enable permissions for your group."
         />
       </PageLayout>
+    {:else if getPhase() === 'failed'}
+      <PageLayout>{@render waiting('Your devices could not be loaded', getProblem())}</PageLayout>
+    {:else if getPhase() === 'loading' && page.url.pathname !== '/'}
+      <PageLayout><div class="la-wait" aria-busy="true" aria-label="Loading"><Skeleton shape="block" height="32px" width="240px" /><Skeleton shape="block" height="40px" /><Skeleton shape="block" height="280px" /></div></PageLayout>
     {:else}
       {@render children()}
     {/if}
@@ -352,3 +410,9 @@
 {/if}
 
 {#if isLogin || isDisplay}<ToastViewport />{/if}
+
+<style>
+  .la-out { min-height: 100dvh; display: grid; place-content: center; padding: var(--space-6); }
+  .la-wait { display: flex; flex-direction: column; gap: var(--space-6); animation: la-in 200ms 150ms both; }
+  @keyframes la-in { from { opacity: 0; } }
+</style>

@@ -19,7 +19,7 @@ use homemanager_core::model::{
 };
 
 use crate::zigbee_mqtt::slugify;
-use crate::{BridgeContext, ProtocolBridge};
+use crate::{BridgeContext, ProtocolBridge, Retry};
 
 pub struct ZwaveBridge {
     id: String,
@@ -57,6 +57,8 @@ impl ZwaveBridge {
                 } else {
                     "Turned off".to_string()
                 },
+                failing_since: None,
+                next_try: None,
                 last_updated: now,
             }),
             cfg,
@@ -86,6 +88,10 @@ impl ZwaveBridge {
             info.version = v;
         }
         info.last_updated = Utc::now();
+        if status == DeviceStatus::Online {
+            info.failing_since = None;
+            info.next_try = None;
+        }
         ctx.registry.upsert_bridge(info.clone()).await;
     }
 
@@ -141,7 +147,10 @@ impl ZwaveBridge {
     async fn run_connection(self: &Arc<Self>, ctx: &BridgeContext) -> Result<()> {
         let (ws_stream, _) = tokio::select! {
             () = ctx.shutdown.cancelled() => return Ok(()),
-            conn = tokio_tungstenite::connect_async(&self.cfg.ws_url) => conn?,
+            conn = tokio::time::timeout(
+                Duration::from_secs(10),
+                tokio_tungstenite::connect_async(&self.cfg.ws_url),
+            ) => conn.map_err(|_| anyhow!("timeout: no answer"))??,
         };
         let (mut write, mut read) = ws_stream.split();
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<String>();
@@ -690,7 +699,9 @@ impl ProtocolBridge for ZwaveBridge {
         if !self.cfg.enabled {
             return;
         }
+        let mut retry = Retry::default();
         while !ctx.shutdown.is_cancelled() {
+            let mut wait = Retry::FIRST;
             match self.run_connection(&ctx).await {
                 Ok(()) => {
                     if ctx.shutdown.is_cancelled() {
@@ -699,7 +710,9 @@ impl ProtocolBridge for ZwaveBridge {
                     info!("zwave-js connection closed, reconnecting");
                 }
                 Err(err) => {
-                    warn!(error = %err, "zwave-js-ui unavailable");
+                    let what = format!("Z-Wave JS at {}", self.cfg.ws_url);
+                    wait = retry.failed(&what, &err, self.info().await.status);
+                    retry.mark(&mut *self.info.write().await);
                     self.update_status(
                         &ctx,
                         DeviceStatus::Degraded,
@@ -711,7 +724,7 @@ impl ProtocolBridge for ZwaveBridge {
             }
             tokio::select! {
                 () = ctx.shutdown.cancelled() => break,
-                () = tokio::time::sleep(Duration::from_secs(5)) => {}
+                () = tokio::time::sleep(wait) => {}
             }
         }
     }

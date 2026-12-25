@@ -30,6 +30,12 @@ available and preloaded, otherwise a plain table is used.
 
 ## Device infrastructure
 
+Devices are found without configuration when the pod can reach the home networks
+([Finding devices](configuration.md#finding-devices)). Set `server.trusted_proxies` to the pod range
+of the ingress controller, so that the address of the browser counts, and add the pod and service
+ranges to `bridges.discovery.exclude` when they are not recognised (Integrations, Network search
+lists what is searched).
+
 Mosquitto, Zigbee2MQTT, `python-matter-server` (needs host networking for mDNS/IPv6 multicast) and
 Z-Wave JS UI run outside this chart, e.g. on the host with the radio. Point `config.bridges.*` at
 them. [`deploy/compose/devices.yaml`](../deploy/compose/devices.yaml) is a starting point.

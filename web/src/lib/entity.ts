@@ -5,6 +5,7 @@ import type { EntityItem } from './types/homemanager.js';
 
 export function entityIcon(e: EntityItem): IconName | RailIconName {
   const cls = String(e.attributes.device_class ?? '');
+  if (e.attributes.ups_role) return e.attributes.ups_role === 'load' ? 'zap' : 'battery';
   switch (e.domain) {
     case 'light':
       return 'lightbulb';
@@ -21,13 +22,31 @@ export function entityIcon(e: EntityItem): IconName | RailIconName {
     case 'climate':
       return 'flame';
     case 'binary_sensor':
-      return cls.includes('door') ? 'door' : cls === 'motion' ? 'activity' : 'broadcast';
+      return isOpening(e) ? 'door' : cls === 'motion' || cls === 'occupancy' ? 'activity' : cls === 'smoke' ? 'flame' : cls === 'moisture' ? 'droplet' : 'broadcast';
     default:
       if (e.unit === '°C') return 'thermometer';
       if (e.unit === '%' && e.name.toLowerCase().includes('humid')) return 'droplet';
       if (e.id.includes('battery')) return 'battery';
       return 'gauge';
   }
+}
+
+/** A door or window contact. */
+export function isOpening(e: EntityItem): boolean {
+  return e.domain === 'binary_sensor' && ['door', 'window', 'garage_door', 'opening', 'contact'].includes(String(e.attributes.device_class ?? ''));
+}
+
+/** "Kitchen window" instead of "Kitchen window Opening": bridges append what is measured. */
+export function plainName(e: EntityItem): string {
+  // A device can have several readings: there the label tells them apart.
+  return e.domain === 'sensor' || e.domain === 'power' ? e.name : baseName(e);
+}
+
+/** The name without what is measured: "Living room air" for "Living room air CO₂". */
+export function baseName(e: EntityItem): string {
+  const label = String(e.attributes.label ?? '');
+  const rest = label && e.name.endsWith(` ${label}`) ? e.name.slice(0, -label.length).trim() : '';
+  return rest || e.name;
 }
 
 export function isControllable(e: EntityItem): boolean {
@@ -109,19 +128,22 @@ export function stateText(e: EntityItem): string {
   const cls = String(e.attributes.device_class ?? '');
   if (e.state === 'unknown' && e.numericValue == null) return 'No reading yet';
   if (e.domain === 'binary_sensor') {
-    if (cls.includes('door')) return e.state === 'on' ? 'Open' : 'Closed';
+    if (isOpening(e)) return e.state === 'on' ? 'Open' : 'Closed';
+    if (cls === 'smoke' || cls === 'gas') return e.state === 'on' ? 'Alarm' : 'Clear';
+    if (cls === 'moisture') return e.state === 'on' ? 'Wet' : 'Dry';
     if (cls === 'motion') return e.state === 'on' ? 'Motion' : 'Clear';
     return e.state === 'on' ? 'Detected' : 'Clear';
   }
   if (e.domain === 'lock') return e.state === 'locked' ? 'Locked' : 'Unlocked';
   if (e.domain === 'cover') return e.state === 'open' ? `Open ${entityPosition(e)} %` : 'Closed';
-  if (e.domain === 'light') return e.state === 'on' ? `On · ${entityBrightness(e)} %` : 'Off';
+  if (e.domain === 'light') return e.state === 'on' ? `On, ${entityBrightness(e)} %` : 'Off';
   if (e.domain === 'climate') {
     const cur = entityCurrentTemp(e);
     const tgt = entityTargetTemp(e);
-    return `${cur ?? '?'} °C → ${tgt ?? '?'} °C`;
+    return cur === null ? `Set to ${tgt ?? '?'} °C` : `${cur} °C, set to ${tgt ?? '?'} °C`;
   }
   if (e.numericValue != null) {
+    if (e.attributes.ups_role === 'runtime') return e.numericValue >= 120 ? `${(e.numericValue / 60).toFixed(1)} h` : `${Math.round(e.numericValue)} min`;
     if (e.unit === 'W' && Math.abs(e.numericValue) >= 1000) return `${(e.numericValue / 1000).toFixed(2)} kW`;
     return `${e.numericValue}${e.unit ? (e.unit === '%' ? ' %' : ` ${e.unit}`) : ''}`;
   }
@@ -132,7 +154,8 @@ export function stateTone(e: EntityItem): Tone | undefined {
   if (e.id.includes('co2') && (e.numericValue ?? 0) > 1000) return 'warning';
   if (e.unit === '%' && e.name.toLowerCase().includes('humid') && (e.numericValue ?? 0) > 60) return 'warning';
   if (e.domain === 'lock' && e.state !== 'locked') return 'warning';
-  if (e.domain === 'binary_sensor' && String(e.attributes.device_class ?? '').includes('door') && e.state === 'on') return 'warning';
+  if (isOpening(e) && e.state === 'on') return 'warning';
+  if (e.domain === 'binary_sensor' && ['smoke', 'gas', 'moisture'].includes(String(e.attributes.device_class ?? '')) && e.state === 'on') return 'danger';
   return undefined;
 }
 
@@ -178,10 +201,15 @@ export function deviceIcon(list: EntityItem[]): IconName | RailIconName {
 export function deviceSummary(list: EntityItem[]): string {
   const main = mainEntity(list);
   if (!main || isDiagnostic(main)) return '';
-  const readings = list.filter((e) => e !== main && ['sensor', 'power'].includes(e.domain) && !isDiagnostic(e) && e.numericValue != null);
+  const readings = list.filter((e) => e !== main && ['sensor', 'power'].includes(e.domain) && !isDiagnostic(e) && e.numericValue != null && !(main.domain === 'climate' && e.unit === '°C'));
   // What people ask for first: warmth before humidity, watts before the meter.
   const units = ['°C', '%', 'W', 'kW', 'ppm', 'lx'];
   const order = (e: EntityItem) => (units.indexOf(e.unit ?? '') + units.length + 1) % (units.length + 1);
   const all = main.domain === 'sensor' || main.domain === 'power' ? [main, ...readings].sort((a, b) => order(a) - order(b)) : [main, ...readings.sort((a, b) => order(a) - order(b))];
   return all.slice(0, 3).map(stateText).filter((s) => s && s !== 'No reading yet').join(', ');
 }
+
+/** "ground" is what the files say, "Ground floor" what people read. */
+const FLOORS: Record<string, string> = { ground: 'Ground floor', upper: 'Upper floor', basement: 'Basement', attic: 'Attic', outside: 'Outside' };
+export const FLOOR_OPTIONS = Object.entries(FLOORS).map(([value, label]) => ({ value, label }));
+export const floorName = (f: string): string => FLOORS[f.toLowerCase()] ?? f;

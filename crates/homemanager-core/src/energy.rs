@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::model::{Domain, Entity};
 
@@ -332,70 +332,18 @@ pub struct DashboardLayout {
     pub position: i32,
     pub widgets: Vec<DashboardWidget>,
     pub updated_at: DateTime<Utc>,
+    /// Nobody has arranged it yet: it follows the devices of the home by itself.
+    #[serde(default)]
+    pub automatic: bool,
 }
 
 /// Id of the dashboard every user has and cannot delete.
 pub const HOME_DASHBOARD_ID: &str = "home";
 
-/// The default `home` dashboard, shown until the user saves their own.
-pub fn default_home_dashboard() -> DashboardLayout {
-    DashboardLayout {
-        dashboard_id: HOME_DASHBOARD_ID.to_string(),
-        title: "Home".to_string(),
-        icon: None,
-        position: 0,
-        widgets: default_home_widgets(),
-        updated_at: Utc::now(),
-    }
-}
-
-/// Default widget grid configuration shown before a user customizes their Home page.
-pub fn default_home_widgets() -> Vec<DashboardWidget> {
-    // (id, kind, title, width, height, extra config). Width and height are grid units of the
-    // 12-column Home grid; the web app stores them in `config.w` / `config.h`.
-    let cards: [(&str, &str, &str, u8, u8, Value); 6] = [
-        (
-            "w_energy_flow",
-            "energy_flow",
-            "Energy now",
-            5,
-            5,
-            json!({}),
-        ),
-        (
-            "w_controls",
-            "controls",
-            "Lights & switches",
-            4,
-            5,
-            json!({}),
-        ),
-        ("w_climate", "climate", "Climate", 3, 5, json!({})),
-        ("w_scenes", "scenes", "Scenes", 6, 2, json!({})),
-        ("w_sensors", "sensors", "Sensors", 6, 4, json!({})),
-        ("w_activity", "activity", "Recent activity", 6, 4, json!({})),
-    ];
-    cards
-        .into_iter()
-        .map(|(id, kind, title, w, h, mut config)| {
-            if let Some(map) = config.as_object_mut() {
-                map.insert("w".into(), json!(w));
-                map.insert("h".into(), json!(h));
-            }
-            DashboardWidget {
-                id: id.to_string(),
-                kind: kind.to_string(),
-                title: title.to_string(),
-                span: w,
-                config,
-            }
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn entity(id: &str, device: &str, value: f64, unit: &str, attributes: &Value) -> Entity {
         serde_json::from_value(json!({

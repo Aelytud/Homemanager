@@ -1,6 +1,7 @@
-import { pushToast } from '@aelytud/kronos-ui';
+import { errorMessage, pushToast } from '@aelytud/kronos-ui';
 import { api } from '../api/client.js';
 import { homeApi } from '../api/homemanager.js';
+import { discovery } from './discovery.svelte.js';
 import { session } from './session.svelte.js';
 import type {
   AreaItem,
@@ -59,6 +60,8 @@ export async function refreshAll(): Promise<void> {
   const canBridges = session.can('bridges.read');
   const canLogs = session.can('logs.read');
 
+  let answered = !canDevices;
+  let failed: unknown;
   const tasks: Promise<unknown>[] = [];
   if (canHome) {
     tasks.push(
@@ -72,13 +75,20 @@ export async function refreshAll(): Promise<void> {
   if (canDevices) {
     tasks.push(
       api.get<{ areas: AreaItem[] }>('/api/v1/areas').then((r) => (areas = r.areas)),
-      api.get<{ devices: DeviceItem[] }>('/api/v1/devices').then((r) => (devices = r.devices)),
+      api.get<{ devices: DeviceItem[] }>('/api/v1/devices').then(
+        (r) => {
+          devices = r.devices;
+          answered = true;
+        },
+        (err: unknown) => (failed = err)
+      ),
       api.get<{ entities: EntityItem[] }>('/api/v1/entities').then((r) => (entities = r.entities))
     );
   }
   if (canBridges) {
     tasks.push(
-      api.get<{ bridges: BridgeItem[] }>('/api/v1/bridges').then((r) => (bridges = r.bridges))
+      api.get<{ bridges: BridgeItem[] }>('/api/v1/bridges').then((r) => (bridges = r.bridges)),
+      discovery.refresh()
     );
   }
   if (canAuto) {
@@ -96,7 +106,18 @@ export async function refreshAll(): Promise<void> {
     tasks.push(api.get<{ lines: LogLineItem[] }>('/api/v1/logs?limit=2000').then((r) => (logs = r.lines)));
   }
   await Promise.allSettled(tasks);
+  if (answered) phase = 'ready';
+  else if (phase !== 'ready') {
+    phase = 'failed';
+    problem = errorMessage(failed);
+  }
 }
+
+/** The first load. Until it is done "no devices" would be a guess, so pages wait for it. */
+let phase = $state<'loading' | 'ready' | 'failed'>('loading');
+let problem = $state('');
+export const getPhase = (): 'loading' | 'ready' | 'failed' => phase;
+export const getProblem = (): string => problem;
 
 const loadOverview = perRange(async (range) => {
   overviews[range] = await api.get<OverviewResponse>(`/api/v1/overview?range=${historyRange[range]}`);
@@ -134,6 +155,11 @@ export async function saveDashboard(
 
 export async function resetDashboard(id: string): Promise<DashboardLayoutResponse> {
   return putDashboard(await homeApi.resetDashboard(id));
+}
+
+/** Reads the dashboards again, for example when an automatic page has to take in a new device. */
+export async function refreshDashboards(): Promise<void> {
+  dashboards = await homeApi.listDashboards();
 }
 
 export async function createDashboard(title: string): Promise<DashboardLayoutResponse> {
@@ -299,6 +325,12 @@ export async function saveBridgeConfig(
   return res.bridge;
 }
 
+/** Tries a connection that does not stand right away instead of at the next planned time. */
+export async function retryBridge(id: string): Promise<void> {
+  const res = await api.post<{ bridge: BridgeItem }>(`/api/v1/bridges/${encodeURIComponent(id)}/retry`, {});
+  bridges = bridges.map((b) => (b.id === res.bridge.id ? res.bridge : b));
+}
+
 export async function resetBridgeConfig(id: string): Promise<BridgeItem> {
   const res = await homeApi.deleteBridgeConfig(id);
   bridges = bridges.some((b) => b.id === res.bridge.id)
@@ -364,6 +396,8 @@ export function disconnectWs(): void {
   wsConnected = false;
 }
 
+let wsDropped = false;
+
 function openWs(): void {
   if (typeof window === 'undefined' || !wsWanted || !session.user || !session.can('home.read')) return;
   if (socket) return;
@@ -374,6 +408,9 @@ function openWs(): void {
   socket = ws;
 
   ws.onopen = () => {
+    // Whatever changed while the connection was down is not repeated: read it all again.
+    if (wsDropped) void refreshAll();
+    wsDropped = false;
     wsOpened = true;
     wsConnected = true;
     wsRetries = 0;
@@ -381,21 +418,19 @@ function openWs(): void {
 
   ws.onclose = () => {
     wsConnected = false;
+    wsDropped = true;
     socket = null;
     if (!wsWanted || !session.user || !session.can('home.read')) return;
 
     if (!wsOpened) {
       wsRetries += 1;
       if (wsRetries === 2) {
+        // Signed out meanwhile? A server that does not answer is no reason to stop trying.
         void session.load().then((p) => {
           if (!p || !session.can('home.read')) {
             disconnectWs();
           }
-        });
-      }
-      if (wsRetries >= 10) {
-        wsWanted = false;
-        return;
+        }).catch(() => undefined);
       }
     } else {
       wsOpened = false;
@@ -449,6 +484,8 @@ function openWs(): void {
         lastScene = { id: msg.sceneId, at: Date.now() };
       } else if (msg.type === 'log_event' && msg.entry) {
         logs = [...logs.slice(-1999), msg.entry];
+      } else if (msg.type === 'discovery_changed') {
+        void discovery.refresh().catch(() => null);
       } else if (msg.type === 'config_reloaded' || msg.type === 'lagged') {
         void refreshAll();
       }

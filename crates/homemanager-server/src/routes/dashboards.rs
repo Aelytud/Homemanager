@@ -8,10 +8,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use homemanager_core::designer::{Focus, Home, arrange, design};
-use homemanager_core::energy::{
-    DashboardLayout, DashboardWidget, HOME_DASHBOARD_ID, default_home_dashboard,
+use homemanager_core::designer::{
+    Home, Options, Proposal, Style, Wish, arrange, default_widgets, missing, propose,
 };
+use homemanager_core::energy::{DashboardLayout, DashboardWidget, HOME_DASHBOARD_ID};
+use homemanager_core::model::{Area, AutomationDef, Entity, SceneDef};
+use homemanager_core::naming::{META_JOINED, META_NEW};
 use homemanager_core::rbac::{PERM_HOME_DASHBOARD_EDIT, PERM_HOME_READ};
 
 use kronos_auth::Principal;
@@ -20,7 +22,9 @@ use kronos_http::ApiError;
 use crate::state::AppState;
 
 const MAX_DASHBOARDS: usize = 12;
-const MAX_WIDGETS: usize = 48;
+const MAX_WIDGETS: usize = 96;
+/// Devices that joined longer ago were left out on purpose.
+const NEW_DAYS: i64 = 30;
 const MAX_TITLE: usize = 40;
 
 #[derive(Deserialize)]
@@ -42,6 +46,48 @@ pub struct SaveDashboardBody {
     pub icon: Option<String>,
     #[serde(default)]
     pub position: Option<i32>,
+}
+
+/// Everything the layout needs, read once per request.
+struct Inventory {
+    areas: Vec<Area>,
+    entities: Vec<Entity>,
+    scenes: Vec<SceneDef>,
+    automations: Vec<AutomationDef>,
+}
+
+impl Inventory {
+    async fn load(state: &AppState) -> Self {
+        Self {
+            areas: state.registry.list_areas().await,
+            entities: state.registry.list_entities().await,
+            scenes: state.registry.list_scenes().await,
+            automations: state.registry.list_automations().await,
+        }
+    }
+
+    fn home(&self) -> Home<'_> {
+        Home {
+            areas: &self.areas,
+            entities: &self.entities,
+            scenes: &self.scenes,
+            automations: &self.automations,
+        }
+    }
+}
+
+/// `home` as long as nobody has arranged it: laid out from what is there right now.
+async fn automatic_home(state: &AppState) -> DashboardLayout {
+    let inventory = Inventory::load(state).await;
+    DashboardLayout {
+        dashboard_id: HOME_DASHBOARD_ID.to_string(),
+        title: "Home".to_string(),
+        icon: None,
+        position: 0,
+        widgets: default_widgets(&inventory.home()),
+        updated_at: Utc::now(),
+        automatic: true,
+    }
 }
 
 fn read(user: &Principal) -> Result<(), ApiError> {
@@ -90,7 +136,7 @@ async fn all(state: &AppState, subject: &str) -> Result<Vec<DashboardLayout>, Ap
         .await
         .map_err(ApiError::internal)?;
     if !list.iter().any(|d| d.dashboard_id == HOME_DASHBOARD_ID) {
-        list.insert(0, default_home_dashboard());
+        list.insert(0, automatic_home(state).await);
     }
     Ok(list)
 }
@@ -103,7 +149,7 @@ async fn one(state: &AppState, subject: &str, id: &str) -> Result<DashboardLayou
         .map_err(ApiError::internal)?
     {
         Some(d) => Ok(d),
-        None if id == HOME_DASHBOARD_ID => Ok(default_home_dashboard()),
+        None if id == HOME_DASHBOARD_ID => Ok(automatic_home(state).await),
         None => Err(ApiError::not_found("dashboard not found")),
     }
 }
@@ -136,6 +182,7 @@ pub async fn create_dashboard(
         position: existing.iter().map(|d| d.position).max().unwrap_or(0) + 1,
         widgets: Vec::new(),
         updated_at: Utc::now(),
+        automatic: false,
     };
     let saved = state
         .store
@@ -148,14 +195,16 @@ pub async fn create_dashboard(
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DesignBody {
-    pub focus: Focus,
-    /// Free text for the AI, e.g. "the office first, no automations".
+    pub options: Options,
+    /// Plain words on top of the options, e.g. "the office first, no automations".
     pub wish: String,
-    /// Ask the configured AI instead of the built-in rules.
+    /// Ask the configured AI for one more proposal.
     pub ai: bool,
+    /// What the AI proposal is mostly for.
+    pub style: Style,
 }
 
-/// Proposes cards for a dashboard. Nothing is saved; the person looks at it first.
+/// Proposes several layouts for a dashboard. Nothing is saved; the person looks at them first.
 pub async fn design_dashboard(
     user: Principal,
     State(state): State<AppState>,
@@ -164,42 +213,91 @@ pub async fn design_dashboard(
 ) -> Result<Json<Value>, ApiError> {
     edit(&user)?;
     one(&state, &user.subject, &id).await?;
-    let wish = body.wish.trim();
-    if wish.chars().count() > 500 {
+    let text = body.wish.trim();
+    if text.chars().count() > 500 {
         return Err(
             ApiError::validation("a wish has at most 500 characters").field("wish", "too long")
         );
     }
-    let areas = state.registry.list_areas().await;
-    let entities = state.registry.list_entities().await;
-    let scenes = state.registry.list_scenes().await;
-    let automations = state.registry.list_automations().await;
-    let home = Home {
-        areas: &areas,
-        entities: &entities,
-        scenes: &scenes,
-        automations: &automations,
-    };
-    let (cards, note, source) = if body.ai {
-        let (cards, note) = crate::ai::propose(&state.config.ai, &home, body.focus, wish)
+    let inventory = Inventory::load(&state).await;
+    let home = inventory.home();
+    let wish = Wish::read(text, &home);
+    let mut options = body.options;
+    options.merge(&wish.options);
+    let mut proposals = propose(&home, &options);
+    let mut note = String::new();
+    if body.ai {
+        let (cards, said) = crate::ai::propose(&state.config.ai, &home, body.style, text)
             .await
             .map_err(|e| {
                 tracing::warn!(error = %e, "AI layout failed");
                 ApiError::bad_request(e.to_string())
             })?;
-        (cards, note, "ai")
-    } else {
-        (design(&home, body.focus), String::new(), "rules")
-    };
-    let widgets = arrange(cards, &home);
-    if widgets.is_empty() {
-        return Err(ApiError::bad_request(
-            "there is nothing to show yet; add devices and rooms first",
-        ));
+        let cards = cards
+            .into_iter()
+            .filter(|c| !options.without.contains(&c.key()))
+            .collect();
+        let widgets = arrange(cards, &home);
+        if widgets.is_empty() {
+            return Err(ApiError::bad_request(
+                "the AI proposed nothing that this home can show",
+            ));
+        }
+        note.clone_from(&said);
+        proposals.insert(
+            0,
+            Proposal {
+                id: "ai".to_string(),
+                title: "From the AI".to_string(),
+                description: said,
+                widgets,
+                groups: Vec::new(),
+            },
+        );
     }
-    Ok(Json(
-        json!({ "widgets": widgets, "note": note, "source": source }),
-    ))
+    Ok(Json(json!({
+        "proposals": proposals,
+        "wish": wish,
+        "note": note,
+    })))
+}
+
+/// Devices that joined lately and that the dashboard does not show, with cards for them.
+pub async fn missing_devices(
+    user: Principal,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    read(&user)?;
+    let layout = one(&state, &user.subject, &id).await?;
+    // An automatic page takes new devices in by itself.
+    if layout.automatic {
+        return Ok(Json(json!({ "devices": [], "widgets": [] })));
+    }
+    // What was there when the page was arranged last was left out on purpose.
+    let since = (Utc::now() - chrono::Duration::days(NEW_DAYS)).max(layout.updated_at);
+    let devices: Vec<_> = state
+        .registry
+        .list_devices()
+        .await
+        .into_iter()
+        .filter(|d| {
+            let joined = d
+                .metadata
+                .get(META_JOINED)
+                .and_then(Value::as_str)
+                .and_then(|t| t.parse::<chrono::DateTime<Utc>>().ok());
+            // While it still waits for a name and a room, the Devices page asks for those first.
+            joined.is_some_and(|t| t > since) && d.metadata.get(META_NEW) != Some(&json!(true))
+        })
+        .collect();
+    let inventory = Inventory::load(&state).await;
+    let (left, widgets) = missing(&inventory.home(), &devices, &layout.widgets);
+    let left: Vec<Value> = left
+        .iter()
+        .map(|d| json!({ "id": d.id, "name": d.name }))
+        .collect();
+    Ok(Json(json!({ "devices": left, "widgets": widgets })))
 }
 
 pub async fn get_dashboard(
@@ -233,6 +331,7 @@ pub async fn save_dashboard(
         position: body.position.unwrap_or(current.position),
         widgets: body.widgets,
         updated_at: Utc::now(),
+        automatic: false,
     };
     let saved = state
         .store
@@ -242,7 +341,7 @@ pub async fn save_dashboard(
     Ok(Json(saved))
 }
 
-/// Puts the default cards back on `home`; empties any other dashboard.
+/// Lets `home` arrange itself again; empties any other dashboard.
 pub async fn reset_dashboard(
     user: Principal,
     State(state): State<AppState>,
@@ -250,12 +349,16 @@ pub async fn reset_dashboard(
 ) -> Result<Json<DashboardLayout>, ApiError> {
     edit(&user)?;
     let current = one(&state, &user.subject, &id).await?;
+    if id == HOME_DASHBOARD_ID {
+        state
+            .store
+            .delete_dashboard_layout(&user.subject, &id)
+            .await
+            .map_err(ApiError::internal)?;
+        return Ok(Json(automatic_home(&state).await));
+    }
     let layout = DashboardLayout {
-        widgets: if id == HOME_DASHBOARD_ID {
-            default_home_dashboard().widgets
-        } else {
-            Vec::new()
-        },
+        widgets: Vec::new(),
         updated_at: Utc::now(),
         ..current
     };

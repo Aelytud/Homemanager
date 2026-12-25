@@ -97,6 +97,9 @@ export interface BridgeItem {
   entityCount: number;
   detail: string;
   lastUpdated: string;
+  /** Set while a connection that is switched on does not stand. */
+  failingSince?: string | null;
+  nextTry?: string | null;
 }
 
 export interface BridgeConfigItem {
@@ -305,6 +308,32 @@ export interface DashboardLayoutResponse {
   position: number;
   widgets: DashboardWidgetDto[];
   updatedAt: string;
+  /** Nobody has arranged it: the server lays it out from what is in the home. */
+  automatic?: boolean;
+}
+
+/** What a person changed about the proposals of "Design for me". */
+export interface DesignOptions {
+  size: 'compact' | 'normal' | 'large';
+  show: string[];
+  hide: string[];
+  skipRooms: string[];
+  /** Cards that are not wanted, by kind and what they show. */
+  without: string[];
+}
+
+export interface DesignProposal {
+  id: string;
+  title: string;
+  description: string;
+  widgets: DashboardWidgetDto[];
+  groups: { id: string; label: string; on: boolean }[];
+}
+
+export interface DesignAnswer {
+  proposals: DesignProposal[];
+  wish: { style: string | null; understood: string[]; unclear: string[] };
+  note: string;
 }
 
 export function toTimelineItems(entries: TimelineEntry[]): TimelineItem[] {

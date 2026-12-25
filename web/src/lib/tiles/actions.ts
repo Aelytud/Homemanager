@@ -34,13 +34,19 @@ export function flipRoomLights(areaId: string): void {
   (lit.length ? lit : lights).forEach(flip);
 }
 
-export function roomFacts(areaId: string): { temp: EntityItem | null; humidity: EntityItem | null; lights: EntityItem[]; lit: EntityItem[] } {
+export function roomFacts(areaId: string): { temp: EntityItem | null; humidity: EntityItem | null; lights: EntityItem[]; lit: EntityItem[]; switches: EntityItem[] } {
   const inRoom = getEntities().filter((e) => e.areaId === areaId);
   const lights = inRoom.filter((e) => e.domain === 'light');
+  const heaters = new Set(inRoom.filter((e) => e.domain === 'climate').map((e) => e.deviceId));
   return {
-    temp: inRoom.find((e) => e.domain === 'sensor' && e.unit === '°C') ?? null,
-    humidity: inRoom.find((e) => e.domain === 'sensor' && e.unit === '%' && /humid/i.test(e.name)) ?? null,
+    // The sensor of the room, not the target or the one at the radiator.
+    temp:
+      inRoom
+        .filter((e) => e.domain === 'sensor' && e.unit === '°C' && e.numericValue != null && !/target|setpoint/i.test(`${e.id} ${e.name}`))
+        .sort((a, b) => Number(heaters.has(a.deviceId)) - Number(heaters.has(b.deviceId)))[0] ?? null,
+    humidity: inRoom.find((e) => e.domain === 'sensor' && e.unit === '%' && e.numericValue != null && (e.attributes.device_class === 'humidity' || /humid/i.test(e.name))) ?? null,
     lights,
-    lit: lights.filter(isOn)
+    lit: lights.filter(isOn),
+    switches: inRoom.filter((e) => e.domain === 'switch' && e.attributes.entity_category === undefined)
   };
 }

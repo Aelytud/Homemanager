@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=../docs/homemanager.schema.json
-# Local development: simulated devices, in-memory store (add database.url for PostgreSQL from
+# Local development: in-memory store (add database.url for PostgreSQL from
 # deploy/compose), dev login.
 #   cargo run --bin homemanager -- serve --config examples/homemanager.dev.yaml
 

@@ -11,7 +11,7 @@ Browser ──► Homemanager Web (SvelteKit SPA, nginx :8080)
    │            │ REST + WebSocket /api/v1/ws (live events)
    └──────────► homemanager serve (axum :8080, admin :9090)
                   ├── kronos-auth: Authentik OIDC, proxy outpost, local accounts, API tokens
-                  ├── StateRegistry + EventBus ◄── bridges: Matter, Zigbee2MQTT, Z-Wave JS, ESPHome, simulator
+                  ├── StateRegistry + EventBus ◄── bridges: Matter, Zigbee2MQTT, Z-Wave JS, ESPHome, NUT
                   ├── AutomationEngine (triggers → conditions → actions)
                   ├── HomeStore: areas.yaml, automations.yaml, scenes.yaml (home.dir, hot reload)
                   └── StateStore: PostgreSQL/TimescaleDB, or memory without database.url
@@ -23,7 +23,7 @@ Browser ──► Homemanager Web (SvelteKit SPA, nginx :8080)
 | --- | --- |
 | `homemanager-core` | `Config`, domain model (`Area`, `Device`, `Entity`, `AutomationDef`, `SceneDef`, topology), `HomeStore`, `EventBus`, `StateRegistry`, `AutomationEngine` |
 | `homemanager-db` | `StateStore` trait: `MemoryStore` and `PostgresStore` (TimescaleDB when available); `StoreTokenVerifier` for API tokens |
-| `homemanager-bridges` | Matter (`python-matter-server` WebSocket), Zigbee2MQTT + Home Assistant discovery, Z-Wave JS (experimental), ESPHome native API (experimental, plaintext only), simulator |
+| `homemanager-bridges` | Matter (`python-matter-server` WebSocket), Zigbee2MQTT + Home Assistant discovery, Z-Wave JS (experimental), ESPHome native API (experimental, plaintext only), NUT, discovery |
 | `homemanager-server` | `/api/v1` routes and WebSocket |
 | `homemanager-cli` | `homemanager` binary: `serve`, `validate-config`, `schema`, `home-schema`, `hash-password` |
 

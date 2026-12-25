@@ -46,6 +46,11 @@ spec:
           env:
             - name: {{ .Chart.Name | upper }}_CONFIG
               value: /etc/{{ .Chart.Name }}/{{ .Chart.Name }}.yaml
+            # The network of the node is one of the networks searched for devices.
+            - name: NODE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

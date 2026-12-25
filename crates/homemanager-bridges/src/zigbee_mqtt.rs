@@ -20,7 +20,7 @@ use homemanager_core::naming::{
     META_SOURCE_NAME, describe_device, is_machine_name, property_label, unique_name,
 };
 
-use crate::{BridgeContext, ProtocolBridge};
+use crate::{BridgeContext, ProtocolBridge, Retry};
 
 /// Largest MQTT message taken or sent.
 const MAX_PACKET: usize = 32 * 1024 * 1024;
@@ -64,6 +64,8 @@ impl ZigbeeMqttBridge {
                 } else {
                     "Turned off".to_string()
                 },
+                failing_since: None,
+                next_try: None,
                 last_updated: now,
             }),
             cfg,
@@ -86,6 +88,10 @@ impl ZigbeeMqttBridge {
         info.device_count = dev_count;
         info.entity_count = ent_count;
         info.last_updated = Utc::now();
+        if status == DeviceStatus::Online {
+            info.failing_since = None;
+            info.next_try = None;
+        }
         ctx.registry.upsert_bridge(info.clone()).await;
     }
 
@@ -423,6 +429,17 @@ impl ZigbeeMqttBridge {
                     .insert(entity.id.clone(), cmd_topic.clone());
             }
             self.persist_entity(ctx, &entity).await;
+        }
+        // Before 0.9.14 the state of a switch was listed a second time as a sensor. Automations
+        // may use it, so it stays, but only among the details of the device.
+        if let Some(mut twin) = ctx
+            .registry
+            .get_entity(&format!("binary_sensor.{slug}_state"))
+            .await
+            && !described_as_sensor(dev)
+        {
+            twin.attributes["entity_category"] = json!("diagnostic");
+            self.persist_entity(ctx, &twin).await;
         }
     }
 
@@ -933,6 +950,18 @@ fn parse_z2m_exposes_as(dev: &Value, dev_id: &str, slug: &str, name: &str) -> Ve
     out
 }
 
+/// True when the device itself reports a plain `state` sensor, not only a switch that has one.
+fn described_as_sensor(dev: &Value) -> bool {
+    dev.pointer("/definition/exposes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|e| {
+            e.get("type").and_then(Value::as_str) == Some("binary")
+                && e.get("property").and_then(Value::as_str) == Some("state")
+        })
+}
+
 fn reading_attributes(prop: &str) -> Value {
     let mut attrs = json!({ "property": prop, "label": property_label(prop) });
     if let Some(class) = device_class(prop) {
@@ -1067,6 +1096,10 @@ fn collect_z2m_expose(
         && let Some(features) = exp.get("features").and_then(|v| v.as_array())
     {
         for sub in features {
+            // The state of a switch, lock or blind is what its own entity already shows.
+            if !kind.is_empty() && sub.get("property").and_then(Value::as_str) == Some("state") {
+                continue;
+            }
             collect_z2m_expose(sub, slug, friendly, dev_id, now, seen, out);
         }
     }
@@ -1128,7 +1161,9 @@ pub fn parse_ha_discovery(topic: &str, cfg: &Value) -> Option<(Device, Entity, O
         lqi: None,
         battery_pct: None,
         last_seen: now,
-        metadata: json!({}),
+        metadata: cfg
+            .pointer("/device/configuration_url")
+            .map_or_else(|| json!({}), |url| json!({ "configuration_url": url })),
     };
 
     let entity = Entity {
@@ -1185,7 +1220,9 @@ impl ProtocolBridge for ZigbeeMqttBridge {
         if !self.cfg.enabled {
             return;
         }
+        let mut retry = Retry::default();
         while !ctx.shutdown.is_cancelled() {
+            let mut wait = Retry::FIRST;
             match self.run_mqtt(&ctx).await {
                 Ok(()) => {
                     if ctx.shutdown.is_cancelled() {
@@ -1194,7 +1231,12 @@ impl ProtocolBridge for ZigbeeMqttBridge {
                     info!("MQTT loop ended, reconnecting");
                 }
                 Err(err) => {
-                    warn!(error = %err, "MQTT broker unavailable");
+                    let what = format!(
+                        "MQTT broker at {}:{}",
+                        self.cfg.broker_host, self.cfg.broker_port
+                    );
+                    wait = retry.failed(&what, &err, self.info().await.status);
+                    retry.mark(&mut *self.info.write().await);
                     self.update_status(
                         &ctx,
                         DeviceStatus::Degraded,
@@ -1208,7 +1250,7 @@ impl ProtocolBridge for ZigbeeMqttBridge {
             }
             tokio::select! {
                 () = ctx.shutdown.cancelled() => break,
-                () = tokio::time::sleep(Duration::from_secs(5)) => {}
+                () = tokio::time::sleep(wait) => {}
             }
         }
     }

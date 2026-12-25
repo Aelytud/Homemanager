@@ -9,7 +9,7 @@
   import { page } from '$app/state';
   import { Button, Callout, ChoiceGrid, Icon, Input, Select, Steps, errorMessage } from '@aelytud/kronos-ui';
   import FoundDevices from '$lib/components/FoundDevices.svelte';
-  import { discovery } from '$lib/state/discovery.svelte.js';
+  import NetworkSearch from '$lib/components/NetworkSearch.svelte';
   import ConnectionFields from '$lib/components/ConnectionFields.svelte';
   import { homeApi } from '$lib/api/homemanager.js';
   import { ConnectionForm, INTEGRATIONS, connectionProblem, connectionState, slug, type IntegrationId } from '$lib/connection.svelte.js';
@@ -122,20 +122,6 @@
   const clock = $derived(`${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`);
   const found = $derived(getDevices().filter((d) => d.bridgeId === (bridge?.id ?? '') && !known.has(d.id)));
 
-  // --- Network ---------------------------------------------------------------------------------
-  let networks = $state<string | null>(null);
-  let lookError = $state<string | null>(null);
-  const networkText = $derived(networks ?? discovery.networks.join(', '));
-  async function look(): Promise<void> {
-    lookError = null;
-    discovery.showAll();
-    try {
-      await discovery.scan(networkText.split(/[\s,]+/).filter(Boolean));
-    } catch (e) {
-      lookError = errorMessage(e);
-    }
-  }
-
   // --- ESPHome: the board is its own address, there is no search ------------------------------
   let board = $state({ name: '', host: '', key: '', area: '' });
   async function addBoard(): Promise<void> {
@@ -167,14 +153,11 @@
       <section class="u-flow-card" aria-labelledby="ad-title">
         <header class="u-flow-head">
           <h1 id="ad-title" class="u-flow-title">Add a device</h1>
-          <p class="u-flow-lede">Homemanager looks for boards, brokers and servers in your network. Or pick how the device connects.</p>
+          <p class="u-flow-lede">Homemanager looks for devices in your network by itself. Everything it finds is listed here.</p>
         </header>
-        <form class="ad-look" onsubmit={(e) => { e.preventDefault(); void look(); }}>
-          <Input label="Network" value={networkText} oninput={(e: Event) => (networks = (e.currentTarget as HTMLInputElement).value)} placeholder="192.168.1.0/24" error={lookError ?? undefined} />
-          <Button type="submit" variant="secondary" loading={discovery.scanning}>Search network</Button>
-        </form>
-        <FoundDevices />
-        {#if !discovery.scanning && discovery.lastScan && !discovery.visible.length}<p class="ad-say" role="status">Nothing new found in this network.</p>{/if}
+        <FoundDevices everything />
+        <NetworkSearch />
+        <h2 class="ad-or">Not listed? Pick how it connects</h2>
         <ChoiceGrid columns={1} items={kinds} bind:value={chosen} searchPlaceholder="Find a brand, e.g. IKEA" onconfirm={(id) => void goto(`/devices/add?kind=${id}`)} />
         <footer class="u-flow-foot">
           <a class="u-flow-link" href="/devices">Cancel</a>
@@ -244,7 +227,6 @@
   .ad-form { display: flex; flex-direction: column; gap: var(--space-4); }
   .ad-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
   .ad-say { margin: 0; font-size: 13px; line-height: 20px; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
-  .ad-look { display: flex; align-items: flex-end; gap: var(--space-3); }
-  .ad-look > :global(:first-child) { flex: 1; min-width: 0; }
+  .ad-or { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; }
   @media (max-width: 640px) { .ad-two { grid-template-columns: 1fr; } }
 </style>

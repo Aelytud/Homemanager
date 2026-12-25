@@ -51,7 +51,9 @@ impl WsPerms {
             HomemanagerEvent::StateChanged { .. } | HomemanagerEvent::DeviceUpdated { .. } => {
                 self.devices
             }
-            HomemanagerEvent::BridgeStatus { .. } => self.bridges,
+            HomemanagerEvent::BridgeStatus { .. } | HomemanagerEvent::DiscoveryChanged => {
+                self.bridges
+            }
             HomemanagerEvent::AutomationTriggered { .. }
             | HomemanagerEvent::SceneActivated { .. } => self.automations,
             HomemanagerEvent::ConfigReloaded { file } => match file.as_str() {

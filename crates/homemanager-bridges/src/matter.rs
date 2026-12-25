@@ -18,7 +18,7 @@ use homemanager_core::model::{
     PairingResponse, Protocol,
 };
 
-use crate::{BridgeContext, ProtocolBridge};
+use crate::{BridgeContext, ProtocolBridge, Retry};
 
 pub struct MatterBridge {
     id: String,
@@ -56,6 +56,8 @@ impl MatterBridge {
                 } else {
                     "Turned off".to_string()
                 },
+                failing_since: None,
+                next_try: None,
                 last_updated: now,
             }),
             cfg,
@@ -85,6 +87,10 @@ impl MatterBridge {
             info.version = v;
         }
         info.last_updated = Utc::now();
+        if status == DeviceStatus::Online {
+            info.failing_since = None;
+            info.next_try = None;
+        }
         ctx.registry.upsert_bridge(info.clone()).await;
     }
 
@@ -147,7 +153,10 @@ impl MatterBridge {
     async fn run_connection(self: &Arc<Self>, ctx: &BridgeContext) -> Result<()> {
         let (ws_stream, _) = tokio::select! {
             () = ctx.shutdown.cancelled() => return Ok(()),
-            conn = tokio_tungstenite::connect_async(&self.cfg.ws_url) => conn?,
+            conn = tokio::time::timeout(
+                Duration::from_secs(10),
+                tokio_tungstenite::connect_async(&self.cfg.ws_url),
+            ) => conn.map_err(|_| anyhow!("timeout: no answer"))??,
         };
         let (mut write, mut read) = ws_stream.split();
 
@@ -893,7 +902,9 @@ impl ProtocolBridge for MatterBridge {
         if !self.cfg.enabled {
             return;
         }
+        let mut retry = Retry::default();
         while !ctx.shutdown.is_cancelled() {
+            let mut wait = Retry::FIRST;
             match self.run_connection(&ctx).await {
                 Ok(()) => {
                     if ctx.shutdown.is_cancelled() {
@@ -902,7 +913,9 @@ impl ProtocolBridge for MatterBridge {
                     info!("matter-server connection closed, reconnecting");
                 }
                 Err(err) => {
-                    warn!(error = %err, endpoint = %self.cfg.ws_url, "matter-server unavailable");
+                    let what = format!("Matter server at {}", self.cfg.ws_url);
+                    wait = retry.failed(&what, &err, self.info().await.status);
+                    retry.mark(&mut *self.info.write().await);
                     self.update_status(
                         &ctx,
                         DeviceStatus::Degraded,
@@ -914,7 +927,7 @@ impl ProtocolBridge for MatterBridge {
             }
             tokio::select! {
                 () = ctx.shutdown.cancelled() => break,
-                () = tokio::time::sleep(Duration::from_secs(5)) => {}
+                () = tokio::time::sleep(wait) => {}
             }
         }
     }

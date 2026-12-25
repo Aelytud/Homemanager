@@ -41,6 +41,10 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/dashboards/{id}/design",
             post(dashboards::design_dashboard),
         )
+        .route(
+            "/api/v1/dashboards/{id}/missing",
+            get(dashboards::missing_devices),
+        )
         .route("/api/v1/logs", get(system::logs))
         .route(
             "/api/v1/tokens",
@@ -127,9 +131,15 @@ pub fn router(state: AppState) -> Router {
             put(bridges::update_bridge_config).delete(bridges::delete_bridge_config),
         )
         .route("/api/v1/bridges/{id}/pair", post(bridges::pair_bridge))
+        .route("/api/v1/bridges/{id}/retry", post(bridges::retry_bridge))
         .route("/api/v1/discovery", get(discovery::list))
         .route("/api/v1/discovery/scan", post(discovery::scan))
+        .route("/api/v1/discovery/settings", put(discovery::settings))
         .route("/api/v1/discovery/{id}/add", post(discovery::add))
+        .route(
+            "/api/v1/discovery/{id}/ignore",
+            put(discovery::ignore).delete(discovery::unignore),
+        )
         .route("/api/v1/topology", get(bridges::get_topology))
         .route("/api/v1/ws", get(ws::ws_handler))
         .with_state(state)

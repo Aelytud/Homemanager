@@ -1502,7 +1502,7 @@ dependencies = [
 
 [[package]]
 name = "homemanager-bridges"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1511,6 +1511,8 @@ dependencies = [
  "futures-util",
  "homemanager-core",
  "homemanager-db",
+ "if-addrs",
+ "ipnet",
  "mdns-sd",
  "metrics 0.24.6",
  "rumqttc",
@@ -1525,7 +1527,7 @@ dependencies = [
 
 [[package]]
 name = "homemanager-cli"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "anyhow",
  "clap",
@@ -1548,7 +1550,7 @@ dependencies = [
 
 [[package]]
 name = "homemanager-core"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1571,7 +1573,7 @@ dependencies = [
 
 [[package]]
 name = "homemanager-db"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1589,7 +1591,7 @@ dependencies = [
 
 [[package]]
 name = "homemanager-server"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "anthropic",
  "anyhow",

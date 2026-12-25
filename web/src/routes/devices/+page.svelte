@@ -42,6 +42,7 @@
     toggleCommand
   } from '$lib/entity.js';
   import { api } from '$lib/api/client.js';
+  import { discovery } from '$lib/state/discovery.svelte.js';
   import { session } from '$lib/state/session.svelte.js';
   import {
     getAreas,
@@ -140,8 +141,15 @@
   }
 
   const selectedDevice = $derived(devices.find((d) => d.id === selectedDeviceId) ?? null);
-  const parts = $derived(selectedDevice ? [...(entitiesOf.get(selectedDevice.id) ?? [])].sort((a, b) => Number(isDiagnostic(a)) - Number(isDiagnostic(b))) : []);
+  const parts = $derived(selectedDevice ? [...(entitiesOf.get(selectedDevice.id) ?? [])].filter((e) => isControllable(e) || e.domain === 'climate' || (e.state !== 'unknown' && stateText(e) !== 'No reading yet')).sort((a, b) => Number(isDiagnostic(a)) - Number(isDiagnostic(b))) : []);
   const main = $derived(mainEntity(parts));
+  /** A temperature moves by a few degrees: a scale from zero would hide that. */
+  const historyRange = $derived.by(() => {
+    const min = Math.min(...historyPoints);
+    const max = Math.max(...historyPoints);
+    const pad = Math.max((max - min) * 0.1, 0.5);
+    return { min: min >= 0 ? Math.max(0, Math.floor(min - pad)) : Math.floor(min - pad), max: Math.ceil(max + pad) };
+  });
   const selectedEntity = $derived(parts.find((e) => e.id === pickedEntityId) ?? main);
 
   let editEntityName = $state('');
@@ -322,7 +330,7 @@
       <Button size="sm" disabled={!canControl} onclick={() => void bulk(true)}>Turn on</Button>
       <Button size="sm" disabled={!canControl} onclick={() => void bulk(false)}>Turn off</Button>
     {/snippet}
-    {#snippet empty()}{devices.length ? 'No device matches these filters.' : 'No devices yet. Add device looks for them in the network.'}{/snippet}
+    {#snippet empty()}{devices.length ? 'No device matches these filters.' : discovery.items.length ? 'No devices yet. Add what was found above.' : 'No devices yet. Add device looks for them in the network.'}{/snippet}
   </Table>
 
   {#snippet inspector()}
@@ -333,12 +341,12 @@
         <div class="dv-inspector">
           {#if selectedEntity && canControl}
             {#if selectedEntity.domain === 'climate'}
-              <ThermostatDial
+              <div class="dv-dial"><ThermostatDial
                 target={entityTargetTemp(selectedEntity) ?? 21}
                 current={entityCurrentTemp(selectedEntity) ?? entities.find((e) => e.areaId && e.areaId === selectedEntity.areaId && e.domain === 'sensor' && e.unit === '°C')?.numericValue ?? null}
                 unit="°C"
                 onchange={(t) => void sendCommand(selectedEntity.id, 'set_temperature', { temperature: t })}
-              />
+              /></div>
             {:else if selectedEntity.domain === 'cover'}
               <Slider label="Position (%)" value={entityPosition(selectedEntity)} min={0} max={100} onchange={(pos) => void sendCommand(selectedEntity.id, 'set_position', { position: pos })} />
             {:else if selectedEntity.capabilities.includes('brightness')}
@@ -360,6 +368,7 @@
               </li>
             {/each}
           </ul>
+          {#if !parts.length}<p class="dv-none">It has not reported anything yet.</p>{/if}
 
           {#if selectedEntity && historyPoints.length > 2 && selectedEntity.unit}
             <AreaChart
@@ -369,9 +378,10 @@
               unit={selectedEntity.unit ?? ''}
               height={170}
               fill
-              toolbar
-              exportable
               legend={false}
+              points="never"
+              yMin={historyRange.min}
+              yMax={historyRange.max}
             />
           {/if}
 
@@ -440,6 +450,8 @@
 />
 
 <style>
+  .dv-none { margin: 0; font-size: 14px; line-height: 20px; color: var(--ink-muted); }
+  .dv-dial { display: grid; justify-items: center; }
   .dv-name { display: inline-flex; align-items: center; gap: var(--space-3); padding: 0; border: 0; background: none; color: var(--ink); font: inherit; font-weight: 500; text-align: left; cursor: pointer; }
   .dv-name:hover .dv-what { text-decoration: underline; text-underline-offset: 3px; }
   .dv-what small { display: block; font-size: 12px; line-height: 16px; font-weight: 400; color: var(--ink-muted); }

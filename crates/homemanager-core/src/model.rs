@@ -247,6 +247,12 @@ pub struct BridgeInfo {
     pub device_count: usize,
     pub entity_count: usize,
     pub detail: String,
+    /// Since when it cannot be reached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failing_since: Option<DateTime<Utc>>,
+    /// When it is tried again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_try: Option<DateTime<Utc>>,
     pub last_updated: DateTime<Utc>,
 }
 
@@ -550,4 +556,6 @@ pub enum HomemanagerEvent {
     ConfigReloaded {
         file: String,
     },
+    /// The search started or ended, or something was found or went away.
+    DiscoveryChanged,
 }

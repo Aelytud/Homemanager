@@ -1,8 +1,10 @@
 <script lang="ts">
+  import { FLOOR_OPTIONS, floorName } from '$lib/entity.js';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import {
     Button,
+    Combobox,
     ConfirmDialog,
     Drawer,
     Input,
@@ -36,9 +38,13 @@
   const persistent = $derived(Boolean(getOverview()?.summary.storage.includes('postgres')));
   const canManageAreas = $derived(session.can('devices.manage'));
 
+  const floors = $derived([
+    ...FLOOR_OPTIONS,
+    ...[...new Set(areas.map((a) => a.floor))].filter((f) => f && floorName(f) === f).map((f) => ({ value: f, label: f }))
+  ]);
   const areaColumns = $derived<TableColumn<AreaItem>[]>([
     { key: 'name', label: 'Name', sortable: true },
-    { key: 'floor', label: 'Floor', sortable: true },
+    { key: 'floor', label: 'Floor', sortable: true, text: (a) => floorName(a.floor) },
     { key: 'devices', label: 'Devices', num: true, text: (a) => devices.filter((d) => d.areaId === a.id).length }
   ]);
 
@@ -112,7 +118,7 @@
 >
   <div class="h-drawer-form">
     <Input label="Room name" bind:value={draftArea.name} required placeholder="Sunroom" />
-    <Input label="Floor" bind:value={draftArea.floor} required placeholder="ground" />
+    <Combobox label="Floor" allowCustom options={floors} bind:value={() => draftArea.floor, (v) => (draftArea.floor = v ?? '')} placeholder="Pick one or type a name" />
   </div>
   {#snippet footer()}
     <Button variant="ghost" onclick={() => (areaDrawerOpen = false)}>Cancel</Button>

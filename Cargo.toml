@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.9.13"
+version = "0.9.14"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/Aelytud/Homemanager"
@@ -43,6 +43,9 @@ rumqttc = { version = "0.25", default-features = false }
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
 notify = "7.0"
 # Devices that announce themselves in the network (ESPHome, Matter, MQTT brokers).
+# Own addresses and address ranges for the network search.
+if-addrs = "0.15"
+ipnet = { version = "2.12", features = ["serde"] }
 mdns-sd = { version = "0.23", default-features = false, features = ["async"] }
 # Encrypted native API of ESPHome boards (Noise protocol).
 snow = "0.10"

@@ -69,20 +69,22 @@ fn map_mutation_err(err: anyhow::Error) -> ApiError {
 pub async fn create_automation(
     user: Principal,
     State(state): State<AppState>,
-    Json(mut auto): Json<AutomationDef>,
+    Json(auto): Json<AutomationDef>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     user.require_permission(PERM_AUTOMATIONS_WRITE)
         .map_err(|e| ApiError::forbidden(e.to_string()))?;
-    if auto.id.trim().is_empty() {
-        auto.id = slug_id(&auto.name);
-    }
-    if auto.id.trim().is_empty() || auto.name.trim().is_empty() {
+    if auto.name.trim().is_empty() {
         return Err(ApiError::validation("automation name is required").field("name", "required"));
     }
-    let cloned = auto.clone();
+    let mut cloned = auto;
     let (bundle, saved) = state
         .home
         .mutate_automations(move |all| {
+            if cloned.id.trim().is_empty() {
+                cloned.id = free_id(&cloned.name, "automation", |id| {
+                    all.iter().any(|x| x.id == id)
+                });
+            }
             if all.iter().any(|a| a.id == cloned.id) {
                 anyhow::bail!("CONFLICT:automation '{}' already exists", cloned.id);
             }
@@ -254,20 +256,22 @@ pub async fn get_scene(
 pub async fn create_scene(
     user: Principal,
     State(state): State<AppState>,
-    Json(mut scene): Json<SceneDef>,
+    Json(scene): Json<SceneDef>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     user.require_permission(PERM_AUTOMATIONS_WRITE)
         .map_err(|e| ApiError::forbidden(e.to_string()))?;
-    if scene.id.trim().is_empty() {
-        scene.id = slug_id(&scene.name);
-    }
-    if scene.id.trim().is_empty() || scene.name.trim().is_empty() {
+    if scene.name.trim().is_empty() {
         return Err(ApiError::validation("scene name is required").field("name", "required"));
     }
-    let cloned = scene.clone();
+    let mut cloned = scene;
     let (bundle, saved) = state
         .home
         .mutate_scenes(move |scenes| {
+            if cloned.id.trim().is_empty() {
+                cloned.id = free_id(&cloned.name, "scene", |id| {
+                    scenes.iter().any(|x| x.id == id)
+                });
+            }
             if scenes.iter().any(|s| s.id == cloned.id) {
                 anyhow::bail!("CONFLICT:scene '{}' already exists", cloned.id);
             }
@@ -405,6 +409,21 @@ pub async fn put_home_file(
     Ok(Json(json!({ "saved": true, "name": name })))
 }
 
+/// An id made from a name. A second "Good night" becomes `good_night_2`.
+fn free_id(name: &str, fallback: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut base = slug_id(name);
+    if base.is_empty() {
+        base = fallback.to_string();
+    }
+    if !taken(&base) {
+        return base;
+    }
+    (2..1000)
+        .map(|n| format!("{base}_{n}"))
+        .find(|id| !taken(id))
+        .unwrap_or(base)
+}
+
 fn slug_id(raw: &str) -> String {
     raw.trim()
         .to_ascii_lowercase()
@@ -413,4 +432,19 @@ fn slug_id(raw: &str) -> String {
         .collect::<String>()
         .trim_matches('_')
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::free_id;
+
+    #[test]
+    fn a_name_gives_an_id_nobody_has() {
+        assert_eq!(free_id("Good night", "scene", |_| false), "good_night");
+        assert_eq!(
+            free_id("Good night", "scene", |id| id == "good_night"),
+            "good_night_2"
+        );
+        assert_eq!(free_id("夜", "scene", |_| false), "scene");
+    }
 }

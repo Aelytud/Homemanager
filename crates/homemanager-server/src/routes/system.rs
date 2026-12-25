@@ -8,7 +8,7 @@ use homemanager_core::model::{DeviceStatus, HistoryRange};
 use homemanager_core::rbac::{PERM_HOME_READ, PERM_LOGS_READ};
 
 use kronos_auth::Principal;
-use kronos_http::ApiError;
+use kronos_http::{ApiError, ClientIp};
 
 use crate::state::AppState;
 
@@ -33,7 +33,13 @@ fn default_log_limit() -> usize {
 }
 
 /// `GET /api/v1/instance`: how the instance presents itself.
-pub async fn instance(_user: Principal, State(state): State<AppState>) -> Json<Value> {
+pub async fn instance(
+    _user: Principal,
+    ClientIp(ip): ClientIp,
+    State(state): State<AppState>,
+) -> Json<Value> {
+    // Every session asks for this first: whoever signs in at home shows which network that is.
+    state.bridges.discovery().saw_browser(ip).await;
     Json(json!({
         "name": state.config.instance.name,
         "subtitle": state.config.instance.subtitle,

@@ -12,10 +12,10 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
-use tracing::warn;
+use tracing::{debug, warn};
 
 use homemanager_core::CancellationToken;
 use homemanager_core::automation::CommandExecutor;
@@ -25,14 +25,14 @@ use homemanager_core::config::{
 };
 use homemanager_core::energy::{EnergySample, live_flow};
 use homemanager_core::model::{
-    BridgeConfigRecord, BridgeInfo, Device, Entity, EntityCommand, PairingRequest, PairingResponse,
-    Protocol,
+    BridgeConfigRecord, BridgeInfo, Device, DeviceStatus, Entity, EntityCommand, PairingRequest,
+    PairingResponse, Protocol,
 };
 use homemanager_core::naming;
 use homemanager_core::registry::StateRegistry;
 use homemanager_db::StateStore;
 
-use self::discovery::{Discovery, Found, Needs};
+use self::discovery::{Discovery, Found, Kind, Known, Needs};
 use self::esphome::EsphomeBridge;
 use self::matter::MatterBridge;
 use self::nut::NutBridge;
@@ -74,6 +74,51 @@ impl BridgeContext {
             warn!(bridge = %entity.bridge_id, entity = %entity.id, error = %err, "failed to persist entity");
         }
         entity
+    }
+}
+
+/// Waits longer after every failed attempt and only logs what changed: a server that is not there
+/// costs one line in the log, not one every five seconds.
+#[derive(Debug, Default)]
+pub(crate) struct Retry {
+    failures: u32,
+    last: String,
+    since: Option<DateTime<Utc>>,
+    next: Option<DateTime<Utc>>,
+}
+
+impl Retry {
+    pub(crate) const FIRST: Duration = Duration::from_secs(5);
+    const LONGEST: Duration = Duration::from_secs(300);
+
+    /// Notes a failure and says how long to wait. `before` is the state up to now: after a
+    /// connection that worked, counting starts again.
+    pub(crate) fn failed(
+        &mut self,
+        what: &str,
+        err: &anyhow::Error,
+        before: DeviceStatus,
+    ) -> Duration {
+        if before == DeviceStatus::Online {
+            *self = Self::default();
+        }
+        let wait = (Self::FIRST * 2u32.pow(self.failures.min(6))).min(Self::LONGEST);
+        let reason = format!("{err:#}");
+        if reason == self.last {
+            debug!(attempt = self.failures + 1, "{what} is still not reachable");
+        } else {
+            warn!(error = %reason, "{what} is not reachable; trying again less and less often");
+        }
+        self.failures += 1;
+        self.last = reason;
+        self.since.get_or_insert_with(Utc::now);
+        self.next = Some(Utc::now() + wait);
+        wait
+    }
+
+    pub(crate) fn mark(&self, info: &mut BridgeInfo) {
+        info.failing_since = self.since;
+        info.next_try = self.next;
     }
 }
 
@@ -175,6 +220,11 @@ impl BridgeManager {
         let nut: Arc<dyn ProtocolBridge> = NutBridge::new(cfg.nut.clone());
         bridges.insert(nut.id().to_string(), nut);
 
+        let discovery = Arc::new(Discovery::new(
+            cfg.discovery.clone(),
+            Arc::clone(&registry),
+            Arc::clone(&store),
+        ));
         Arc::new(Self {
             base_cfg: cfg.clone(),
             registry,
@@ -182,7 +232,7 @@ impl BridgeManager {
             bridges: RwLock::new(bridges),
             tasks: RwLock::new(HashMap::new()),
             root_shutdown: RwLock::new(None),
-            discovery: Arc::new(Discovery::new(cfg.discovery.clone())),
+            discovery,
         })
     }
 
@@ -197,6 +247,10 @@ impl BridgeManager {
                 let mut map = mgr.bridges.write().await;
                 let base = serde_json::to_value(&mgr.base_cfg.zigbee_mqtt).unwrap_or_default();
                 for mut rec in records {
+                    if rec.id == discovery::RECORD {
+                        mgr.discovery.load(&rec).await;
+                        continue;
+                    }
                     // Stored before passwords were kept: the one from the environment still counts.
                     if rec.id == "zigbee_mqtt" {
                         keep_secrets(&mut rec.config, &base);
@@ -218,7 +272,7 @@ impl BridgeManager {
         mgr
     }
 
-    pub async fn start_all(&self, shutdown: CancellationToken) {
+    pub async fn start_all(self: &Arc<Self>, shutdown: CancellationToken) {
         *self.root_shutdown.write().await = Some(shutdown.clone());
         let bridges: Vec<(String, Arc<dyn ProtocolBridge>)> = self
             .bridges
@@ -230,75 +284,114 @@ impl BridgeManager {
         for (id, bridge) in bridges {
             self.spawn_bridge_task(&id, bridge, &shutdown).await;
         }
-        if self.discovery.enabled() {
+        if !self.base_cfg.discovery.enabled {
+            return;
+        }
+        if self.base_cfg.discovery.automatic {
             let listener = Arc::clone(&self.discovery);
             let stop = shutdown.clone();
             tokio::spawn(async move { listener.listen(stop).await });
-            let searcher = Arc::clone(&self.discovery);
-            tokio::spawn(async move {
-                let mut tick = tokio::time::interval(Duration::from_secs(3600));
-                loop {
-                    tokio::select! {
-                        () = shutdown.cancelled() => break,
-                        _ = tick.tick() => searcher.look_around().await,
-                    }
-                }
-            });
         }
+        let mgr = Arc::clone(self);
+        tokio::spawn(async move {
+            let known = || mgr.known_hosts();
+            mgr.discovery.run(known, shutdown).await;
+        });
     }
 
     pub fn discovery(&self) -> &Arc<Discovery> {
         &self.discovery
     }
 
+    /// Starts a search now, with `extra` networks on top. Returns at once.
+    pub fn search(self: &Arc<Self>, extra: Vec<ipnet::Ipv4Net>) {
+        let mgr = Arc::clone(self);
+        tokio::spawn(async move {
+            let known = mgr.known_hosts().await;
+            mgr.discovery.search(&known, &extra).await;
+        });
+    }
+
     /// What was found and is not connected yet.
     pub async fn discovered(&self) -> Vec<Found> {
         let records = self.records().await;
         let config = |id: &str| records.iter().find(|r| r.id == id && r.enabled);
+        let mut working = HashMap::new();
+        for b in self.registry.list_bridges().await {
+            working.insert(b.id.clone(), b.status == DeviceStatus::Online);
+        }
         self.discovery
             .list()
             .await
             .into_iter()
             .filter(|f| match f.bridge.as_str() {
+                "" => true,
                 "esphome" => !config("esphome")
                     .and_then(|r| r.config.get("nodes"))
                     .and_then(Value::as_array)
                     .is_some_and(|nodes| {
                         nodes.iter().any(|n| {
-                            let host = n.get("host").and_then(Value::as_str).unwrap_or_default();
+                            let text = |k: &str| n.get(k).and_then(Value::as_str).unwrap_or("");
+                            let host = text("host").trim_end_matches(".local");
                             host == f.host
-                                || host.trim_end_matches(".local") == f.name
-                                || n.get("id").and_then(Value::as_str)
-                                    == Some(zigbee_mqtt::slugify(&f.name).as_str())
+                                || zigbee_mqtt::slugify(host) == zigbee_mqtt::slugify(&f.name)
+                                || text("id") == zigbee_mqtt::slugify(&f.name)
                         })
                     }),
                 // A device to pair needs the server; the server itself is wanted only once.
                 "matter" if f.needs == Needs::Code => true,
-                other => config(other).is_none(),
+                // One that is set up but does not work does not hide one that is there.
+                other => match config(other) {
+                    None => true,
+                    Some(r) => {
+                        !working.get(other).copied().unwrap_or(false)
+                            && !points_at(&r.endpoint, &f.host, f.port)
+                    }
+                },
             })
             .collect()
     }
 
-    /// Networks a search would go through: configured ones, this machine's, and those of hosts
-    /// that are already connected.
-    pub async fn discovery_networks(&self) -> Vec<String> {
-        let mut hosts = Vec::new();
+    /// Hosts the app is connected to, and addresses their devices report. The home is around them.
+    async fn known_hosts(&self) -> Vec<Known> {
+        let mut out: Vec<Known> = Vec::new();
+        let mut add = |host: &str, name: &str| {
+            let host = host.trim().trim_matches(['[', ']']);
+            if !host.is_empty() && !out.iter().any(|k| k.host == host) {
+                out.push(Known {
+                    host: host.to_string(),
+                    name: name.to_string(),
+                });
+            }
+        };
         for r in self.records().await.iter().filter(|r| r.enabled) {
+            let text = |k: &str| r.config.get(k).and_then(Value::as_str);
             for key in ["host", "broker_host"] {
-                if let Some(h) = r.config.get(key).and_then(Value::as_str) {
-                    hosts.push(h.to_string());
+                if let Some(h) = text(key) {
+                    add(h, h);
                 }
             }
-            if let Some(nodes) = r.config.get("nodes").and_then(Value::as_array) {
-                hosts.extend(
-                    nodes
-                        .iter()
-                        .filter_map(|n| n.get("host").and_then(Value::as_str))
-                        .map(String::from),
-                );
+            if let Some(h) = text("ws_url").and_then(url_host) {
+                add(h, h);
+            }
+            for n in r.config["nodes"].as_array().into_iter().flatten() {
+                let host = n["host"].as_str().unwrap_or_default();
+                add(host, n["name"].as_str().unwrap_or(host));
             }
         }
-        self.discovery.networks(&hosts).await
+        for d in self.registry.list_devices().await {
+            let Some(meta) = d.metadata.as_object() else {
+                continue;
+            };
+            for v in meta.values().filter_map(Value::as_str) {
+                let host = url_host(v).unwrap_or(v);
+                if host.parse::<std::net::IpAddr>().is_ok() {
+                    add(host, &d.name);
+                }
+            }
+        }
+        out.truncate(64);
+        out
     }
 
     /// Connects something that was found.
@@ -320,17 +413,24 @@ impl BridgeManager {
             rec.config = json!({});
         }
         let (host, port) = (found.host.as_str(), found.port);
+        let at = discovery::probes::authority(host, port);
         rec.config["enabled"] = json!(true);
         match found.bridge.as_str() {
+            "" => {
+                return Err(anyhow!("{} cannot be connected yet", found.kind.label()));
+            }
             "zigbee_mqtt" => {
-                rec.endpoint = format!("mqtt://{host}:{port}");
+                rec.endpoint = format!("mqtt://{at}");
                 rec.config["broker_host"] = json!(host);
                 rec.config["broker_port"] = json!(port);
+                if let Some(topic) = found.topic.filter(|_| found.kind == Kind::Zigbee2mqtt) {
+                    rec.config["base_topic"] = json!(topic);
+                }
                 rec.config["username"] = json!(with.username.filter(|u| !u.is_empty()));
                 rec.config["password"] = json!(with.password.filter(|p| !p.is_empty()));
             }
             "nut" => {
-                rec.endpoint = format!("{host}:{port}");
+                rec.endpoint.clone_from(&at);
                 rec.config["host"] = json!(host);
                 rec.config["port"] = json!(port);
             }
@@ -338,11 +438,11 @@ impl BridgeManager {
                 return Err(anyhow!("a Matter device is paired with its code"));
             }
             "matter" => {
-                rec.endpoint = format!("ws://{host}:{port}/ws");
+                rec.endpoint = format!("ws://{at}/ws");
                 rec.config["ws_url"] = json!(rec.endpoint);
             }
             "zwave" => {
-                rec.endpoint = format!("ws://{host}:{port}");
+                rec.endpoint = format!("ws://{at}");
                 rec.config["ws_url"] = json!(rec.endpoint);
             }
             _ => {
@@ -496,6 +596,21 @@ impl BridgeManager {
         Ok(info)
     }
 
+    /// Tries a connection again right now instead of waiting for its turn.
+    pub async fn retry_bridge(&self, id: &str) -> Result<BridgeInfo> {
+        let rec = self.records().await.into_iter().find(|r| r.id == id);
+        let bridge = build_bridge_from_record(&self.base_cfg, rec.as_ref(), id)?;
+        self.bridges
+            .write()
+            .await
+            .insert(id.to_string(), Arc::clone(&bridge));
+        let info = bridge.info().await;
+        if let Some(root) = self.root_shutdown.read().await.clone() {
+            self.spawn_bridge_task(id, bridge, &root).await;
+        }
+        Ok(info)
+    }
+
     pub async fn remove_bridge_override(&self, id: &str) -> Result<BridgeInfo> {
         let bridge = build_bridge_from_record(&self.base_cfg, None, id)?;
         self.store.delete_bridge_config(id).await?;
@@ -560,6 +675,23 @@ pub fn compute_energy_sample(entities: &[Entity]) -> Option<EnergySample> {
         battery_discharge_w: flow.battery_discharge_w,
         battery_soc_pct: flow.battery_soc_pct,
     })
+}
+
+/// The host in `scheme://host:port/path`.
+fn url_host(url: &str) -> Option<&str> {
+    let rest = url.split_once("://")?.1;
+    let rest = rest.split(['/', '?']).next()?;
+    let rest = rest.rsplit_once('@').map_or(rest, |(_, r)| r);
+    if let Some(v6) = rest.strip_prefix('[') {
+        return v6.split(']').next();
+    }
+    Some(rest.rsplit_once(':').map_or(rest, |(h, _)| h)).filter(|h| !h.is_empty())
+}
+
+fn points_at(endpoint: &str, host: &str, port: u16) -> bool {
+    let at = discovery::probes::authority(host, port);
+    let rest = endpoint.split_once("://").map_or(endpoint, |(_, r)| r);
+    rest.split('/').next() == Some(at.as_str())
 }
 
 fn build_bridge_from_record(
@@ -869,5 +1001,35 @@ mod secret_tests {
         hide_secrets(&mut same);
         assert_eq!(same["has_password"], json!(true));
         assert!(!same.to_string().contains("\"k\""));
+    }
+}
+
+#[cfg(test)]
+mod connection_tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_server_is_tried_less_and_less_often() {
+        let mut r = Retry::default();
+        let err = anyhow!("refused");
+        let waits: Vec<u64> = (0..8)
+            .map(|_| r.failed("x", &err, DeviceStatus::Degraded).as_secs())
+            .collect();
+        assert_eq!(waits, [5, 10, 20, 40, 80, 160, 300, 300]);
+        let since = r.since;
+        assert!(since.is_some());
+        // It worked in between: start over.
+        assert_eq!(r.failed("x", &err, DeviceStatus::Online).as_secs(), 5);
+        assert_ne!(r.since, since);
+    }
+
+    #[test]
+    fn hosts_come_out_of_addresses() {
+        assert_eq!(url_host("ws://10.0.0.5:5580/ws"), Some("10.0.0.5"));
+        assert_eq!(url_host("http://[fd00::5]:80/"), Some("fd00::5"));
+        assert_eq!(url_host("http://a@host/x"), Some("host"));
+        assert_eq!(url_host("not an address"), None);
+        assert!(points_at("ws://127.0.0.1:5580/ws", "127.0.0.1", 5580));
+        assert!(!points_at("ws://127.0.0.1:5580/ws", "10.0.0.5", 5580));
     }
 }

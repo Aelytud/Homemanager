@@ -11,7 +11,7 @@ use anthropic::types::beta::messages::{
 };
 use anyhow::{Context, Result, anyhow, bail};
 use homemanager_core::config::{AiConfig, AiProvider};
-use homemanager_core::designer::{Card, Focus, Home, is_diagnostic, kind_names};
+use homemanager_core::designer::{Card, Home, Style, is_diagnostic, kind_names};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -36,7 +36,7 @@ struct ProposedCard {
     kind: String,
     /// Short title as a person would write it.
     title: String,
-    /// Number of the room (r1) or device (d1) it shows, or empty.
+    /// Number of the room (r1) or device (d1) it shows, several as "d1, d4", or empty.
     target: String,
     /// Columns, 2 to 12.
     width: u8,
@@ -49,15 +49,20 @@ columns; rows are 56 pixels high and cards flow from left to right. Pick the car
 daily life and leave out what nobody looks at. Put the most used things first, keep related cards \
 in the same row with the same height, and let the widths of a row add up to 12.\n\
 Kinds of cards:\n\
-rooms: all rooms as tiles (width 6 to 12, height 3 to 8)\n\
-clock: time and outside temperature (3 to 6, 3)\n\
-alerts: open doors, unlocked locks, bad air, low batteries (4 to 12, 3)\n\
-area: one room, needs a room as target (3 to 6, 3 to 5)\n\
-entity: one light, switch, lock or sensor, needs a device (2 to 6, 2)\n\
-climate: dial of a thermostat, needs a climate device (3 to 4, 5)\n\
-sensor_graph: last 24 hours of a sensor, needs a sensor (3 to 12, 3 to 5)\n\
-energy_flow: solar, grid, battery and house power (4 to 8, 5)\n\
-scenes: one button per scene (4 to 12, 2 to 4)\n\
+rooms: rooms as tiles, all of them or the ones named as targets (width 6 to 12, height 2 to 8)\n\
+clock: time and outside temperature (3 to 6, 2 to 4)\n\
+alerts: open doors, unlocked locks, smoke, leaks, bad air (3 to 12, 2 to 7)\n\
+area: one room, needs a room as target (2 to 4, 2 to 4)\n\
+entity: one light, switch, lock, thermostat or sensor, needs a device (2 to 6, 2 to 3)\n\
+devices: a list of switches, needs several lights, plugs, blinds or locks (3 to 8, 3 to 8)\n\
+readings: a list of current values, needs several sensors (3 to 8, 3 to 8)\n\
+climate: one thermostat with large buttons, needs a climate device (3 to 6, 3 to 5)\n\
+climate_list: all thermostats in one card, needs several climate devices (4 to 8, 3 to 8)\n\
+sensor_graph: last 24 hours of one sensor, or up to 5 with the same unit (3 to 12, 3 to 6)\n\
+energy_flow: solar, grid, battery and house power right now (5 to 12, 5 to 7)\n\
+energy_history: energy per hour of the day (6 to 12, 4 to 6)\n\
+consumers: what uses the most power (3 to 8, 3 to 7)\n\
+scenes: one button per scene (4 to 12, 1 to 4)\n\
 automations: switch automations on and off (4 to 8, 3 to 6)\n\
 activity: last automation runs (4 to 8, 3 to 6)\n\
 Use 4 to 14 cards. Titles are in the language of the wish, in English without a wish. The \
@@ -129,11 +134,16 @@ fn cards(p: Proposal, inv: &Inventory) -> Vec<Card> {
     p.cards
         .into_iter()
         .map(|c| Card {
-            target: match c.target.trim().split_at_checked(1) {
-                Some(("r", n)) => find(&inv.rooms, n),
-                Some(("d", n)) => find(&inv.devices, n),
-                _ => None,
-            },
+            targets: c
+                .target
+                .split([',', ' '])
+                .filter_map(|t| match t.split_at_checked(1) {
+                    Some(("r", n)) => find(&inv.rooms, n),
+                    Some(("d", n)) => find(&inv.devices, n),
+                    _ => None,
+                })
+                .collect(),
+            label: None,
             kind: c.kind,
             title: c.title,
             w: c.width,
@@ -146,15 +156,17 @@ fn cards(p: Proposal, inv: &Inventory) -> Vec<Card> {
 pub async fn propose(
     cfg: &AiConfig,
     home: &Home<'_>,
-    focus: Focus,
+    style: Style,
     wish: &str,
 ) -> Result<(Vec<Card>, String)> {
     let inv = inventory(home);
-    let purpose = match focus {
-        Focus::Everyday => "everyday use on phone and computer",
-        Focus::Climate => "temperature, humidity and air",
-        Focus::Energy => "power use, solar and batteries",
-        Focus::Display => "a tablet on the wall, readable from a distance",
+    let purpose = match style {
+        Style::Overview => "everyday use on phone and computer",
+        Style::Rooms => "one section after the other for each room",
+        Style::Climate => "temperature, humidity and air",
+        Style::Energy => "power use, solar and batteries",
+        Style::Wall => "a tablet on the wall, readable from a distance, at most 8 rows in all",
+        Style::Minimal => "only the few most used things",
     };
     let wish = if wish.is_empty() { "none" } else { wish };
     let prompt = format!("{}\nPurpose: {purpose}\nWish: {wish}", inv.text);
@@ -277,9 +289,9 @@ mod tests {
             base_url: format!("http://127.0.0.1:{port}"),
             ..AiConfig::default()
         };
-        let (cards, note) = propose(&cfg, &home, Focus::Everyday, "").await.unwrap();
+        let (cards, note) = propose(&cfg, &home, Style::Overview, "").await.unwrap();
         assert_eq!(note, "Bath first.");
-        assert_eq!(cards[0].target.as_deref(), Some("bath"));
+        assert_eq!(cards[0].targets, ["bath"]);
         assert_eq!(homemanager_core::designer::arrange(cards, &home).len(), 1);
     }
 }

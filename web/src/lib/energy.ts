@@ -7,6 +7,9 @@ export const kwh = (n: number): string => `${n.toFixed(1)} kWh`;
 /** "36 min", "2.5 h". */
 export const minutes = (m: number): string => (m >= 120 ? `${(m / 60).toFixed(1)} h` : `${Math.round(m)} min`);
 
+/** "Office desk" for "Office desk Power": that it is power is clear. */
+export const meterName = (n: string): string => n.replace(/ (power|load)$/i, '');
+
 /** All arrays as one and all batteries of the house as one, with the mean charge. */
 function merged(flow: EnergyFlow): EnergyFlow {
   const storages = flow.batteries.filter((b) => b.kind === 'storage');
@@ -38,7 +41,7 @@ export function energyParts(full: EnergyFlow, devices: EnergyDeviceBreakdown[], 
   const onBattery = (b: EnergyBattery) => b.state === 'discharging' || b.state === 'low';
 
   const sources: EnergyPart[] = flow.arrays.length
-    ? flow.arrays.map((a) => ({ id: a.entityId, name: a.name, watts: Math.max(0, a.watts), kind: 'solar' }))
+    ? flow.arrays.map((a) => ({ id: a.entityId, name: meterName(a.name), watts: Math.max(0, a.watts), kind: 'solar' }))
     : flow.hasSolar
       ? [{ id: 'solar', name: 'Solar', watts: flow.solarW, kind: 'solar' }]
       : [];
@@ -56,7 +59,7 @@ export function energyParts(full: EnergyFlow, devices: EnergyDeviceBreakdown[], 
     const ups = backups.find((b) => b.trendEntityId === d.entityId);
     uses.push({
       id: d.entityId,
-      name: ups?.name ?? d.name,
+      name: ups?.name ?? meterName(d.name),
       watts: d.powerW,
       kind: 'use',
       detail: ups ? (onBattery(ups) ? 'On battery' : 'On mains') : d.area || undefined,

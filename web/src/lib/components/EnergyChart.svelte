@@ -101,7 +101,7 @@
   .ec-read b { color: var(--ink); font-weight: 600; }
   .ec-key { display: inline-flex; align-items: center; gap: var(--space-2); }
   .ec-key i { width: 10px; height: 10px; }
-  .ec-plot { position: relative; height: 260px; margin-left: var(--axis); }
+  .ec-plot { position: relative; height: var(--ec-height, 260px); margin-left: var(--axis); }
   .ec-line { position: absolute; left: 0; right: 0; border-top: 1px solid var(--line); }
   .ec-line.is-zero { border-top-color: var(--ink-muted); }
   .ec-line em { position: absolute; right: 100%; top: -9px; margin-right: var(--space-2); font-style: normal; font-size: 12px; line-height: 18px; color: var(--ink-muted); font-variant-numeric: tabular-nums; }

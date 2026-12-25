@@ -19,7 +19,7 @@ use homemanager_core::model::{
 
 use crate::noise::{self, Session};
 use crate::zigbee_mqtt::slugify;
-use crate::{BridgeContext, ProtocolBridge};
+use crate::{BridgeContext, ProtocolBridge, Retry};
 
 // Minimal ESPHome Native API plaintext wire framing helpers (zero protoc dependency)
 pub fn encode_varint(mut v: u64, out: &mut Vec<u8>) {
@@ -339,6 +339,8 @@ impl EsphomeBridge {
                 } else {
                     "Turned off".to_string()
                 },
+                failing_since: None,
+                next_try: None,
                 last_updated: now,
             }),
             cfg,
@@ -360,6 +362,10 @@ impl EsphomeBridge {
         info.device_count = dev_count;
         info.entity_count = ent_count;
         info.last_updated = Utc::now();
+        if status == DeviceStatus::Online {
+            info.failing_since = None;
+            info.next_try = None;
+        }
         ctx.registry.upsert_bridge(info.clone()).await;
     }
 
@@ -750,7 +756,9 @@ impl EsphomeBridge {
         let addr = format!("{}:{}", node.host, node.port);
         let stream = tokio::select! {
             () = ctx.shutdown.cancelled() => return Ok(()),
-            res = TcpStream::connect(&addr) => res?,
+            res = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(&addr)) => {
+                res.map_err(|_| anyhow!("timeout: the board does not answer"))??
+            }
         };
         let (mut reader, mut writer) = stream.into_split();
         let mut acc = Vec::with_capacity(4096);
@@ -914,7 +922,10 @@ impl ProtocolBridge for EsphomeBridge {
             let bridge = Arc::clone(&self);
             let node_ctx = ctx.clone();
             tokio::spawn(async move {
+                let mut retry = Retry::default();
                 while !node_ctx.shutdown.is_cancelled() {
+                    let mut wait = Retry::FIRST;
+                    let began = std::time::Instant::now();
                     match bridge.connect_node(&node_ctx, &node).await {
                         Ok(()) => {
                             if node_ctx.shutdown.is_cancelled() {
@@ -923,7 +934,15 @@ impl ProtocolBridge for EsphomeBridge {
                             info!(node = %node.id, "esphome connection closed");
                         }
                         Err(err) => {
-                            warn!(node = %node.id, error = %err, "esphome node error");
+                            // Connecting gives up after ten seconds, so this one was up.
+                            let before = if began.elapsed() > Duration::from_secs(30) {
+                                DeviceStatus::Online
+                            } else {
+                                DeviceStatus::Degraded
+                            };
+                            let what = format!("ESPHome board {}", node.name);
+                            wait = retry.failed(&what, &err, before);
+                            retry.mark(&mut *bridge.info.write().await);
                             bridge
                                 .update_status(
                                     &node_ctx,
@@ -935,7 +954,7 @@ impl ProtocolBridge for EsphomeBridge {
                     }
                     tokio::select! {
                         () = node_ctx.shutdown.cancelled() => break,
-                        () = tokio::time::sleep(Duration::from_secs(8)) => {}
+                        () = tokio::time::sleep(wait) => {}
                     }
                 }
             });

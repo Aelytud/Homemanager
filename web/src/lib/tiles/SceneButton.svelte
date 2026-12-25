@@ -97,7 +97,7 @@
   @keyframes sb-pop { from { transform: scale(0.4); opacity: 0; } }
 
   .sb-text { display: flex; flex-direction: column; min-width: 0; }
-  .sb-text strong { font-size: var(--tile-name, 15px); line-height: 20px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sb-text strong { font-size: var(--tile-name, 15px); line-height: 1.3; font-weight: 600; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
   .sb-text span { font-size: 13px; line-height: 18px; color: var(--ink-muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
   .sb-ripple { position: absolute; z-index: -1; width: 16px; height: 16px; margin: calc(-1 * var(--space-2)) 0 0 calc(-1 * var(--space-2)); border-radius: 50%; background: var(--accent); opacity: 0.25; pointer-events: none; animation: sb-ripple 600ms ease-out forwards; }
@@ -109,7 +109,7 @@
   @keyframes sb-run { 0% { transform: scaleX(0); transform-origin: left; } 50% { transform: scaleX(1); transform-origin: left; } 50.1% { transform-origin: right; } 100% { transform: scaleX(0); transform-origin: right; } }
 
   /* Narrow tile: icon over the name, no detail line. */
-  @container (max-width: 150px) {
+  @container (max-width: 150px) and (min-height: 90px) {
     .sb { flex-direction: column; justify-content: center; gap: var(--space-2); text-align: center; }
     .sb-text { align-items: center; }
     .sb-text span { display: none; }
@@ -117,11 +117,12 @@
 
   @media (prefers-reduced-motion: reduce) {
     .sb, .sb-ic { transition: none; }
-    .sb-ripple, .sb-ic-in { animation: none; display: none; }
+    .sb-ripple { display: none; }
+    .sb-ic-in { animation: none; }
     .sb.is-busy .sb-bar { animation: none; transform: scaleX(0.6); }
   }
   /* Low buttons: one line, smaller icon. */
-  @container (max-height: 64px) {
+  @container (max-height: 80px) {
     .sb { padding: var(--space-2) var(--space-3); gap: var(--space-3); }
     .sb-ic { width: 32px; height: 32px; }
     .sb-text span { display: none; }

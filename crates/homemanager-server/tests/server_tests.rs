@@ -400,7 +400,9 @@ async fn structured_automations_and_dashboards_persist() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(dash["widgets"].as_array().unwrap().len(), 6);
+    // Nobody has changed it: it is arranged from what the home has, nothing is left empty.
+    assert_eq!(dash["automatic"], true);
+    assert_ne!(dash["widgets"], json!([]));
 
     let (status, saved) = call(
         &app,
@@ -1037,10 +1039,15 @@ async fn renaming_a_device_carries_over_and_a_dashboard_is_designed_from_it() {
             Some(body),
         )
     };
-    let (status, body) = call(&app, design(json!({ "focus": "climate" }))).await;
+    let (status, body) = call(&app, design(json!({ "wish": "no clock" }))).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["source"], "rules");
-    assert!(body["widgets"].to_string().contains("c993_temperature"));
+    let proposals = body["proposals"].as_array().unwrap();
+    assert!(proposals.len() > 1);
+    assert!(proposals.iter().all(|p| {
+        let widgets = p["widgets"].as_array().unwrap();
+        !widgets.is_empty() && widgets.iter().all(|w| w["kind"] != "clock")
+    }));
+    assert!(body.to_string().contains("c993_temperature"));
     // Without a configured AI the wish for one is refused, not silently ignored.
     let (status, _) = call(&app, design(json!({ "ai": true }))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -1052,4 +1059,101 @@ async fn renaming_a_device_carries_over_and_a_dashboard_is_designed_from_it() {
         Some(json!({ "networks": ["8.8.8.0/24"] })),
     );
     assert!(call(&app, scan).await.0.is_client_error());
+}
+
+#[tokio::test]
+async fn home_arranges_itself_until_it_is_changed_and_then_names_what_is_new() {
+    let home = TempHome::new();
+    let (app, state) = app_with_state(&home).await;
+    let add = async |id: &str, name: &str, joined: chrono::DateTime<chrono::Utc>| {
+        let device = json!({
+            "id": id, "name": name, "areaId": null, "protocol": "zigbee",
+            "bridgeId": "zigbee_mqtt", "manufacturer": "", "model": "", "swVersion": "",
+            "ieeeOrNodeId": id, "status": "online", "lqi": null, "batteryPct": null,
+            "lastSeen": joined, "metadata": { "is_new": false, "joined_at": joined }
+        });
+        let entity = json!({
+            "id": format!("light.{id}"), "deviceId": id, "areaId": null,
+            "bridgeId": "zigbee_mqtt", "protocol": "zigbee", "name": name,
+            "domain": "light", "state": "on", "numericValue": null, "unit": null,
+            "attributes": {}, "lastChanged": joined, "lastUpdated": joined
+        });
+        state
+            .registry
+            .upsert_device(serde_json::from_value(device).unwrap())
+            .await;
+        state
+            .registry
+            .upsert_entity(serde_json::from_value(entity).unwrap())
+            .await;
+    };
+    let get = |uri: &str| request(Method::GET, uri, &As::Admin, None);
+    let now = chrono::Utc::now();
+    add("lamp_one", "Desk lamp", now).await;
+
+    let (_, page) = call(&app, get("/api/v1/dashboards/home")).await;
+    assert_eq!(page["automatic"], true);
+    assert!(page.to_string().contains("light.lamp_one"));
+    let (_, missing) = call(&app, get("/api/v1/dashboards/home/missing")).await;
+    assert_eq!(missing["devices"], json!([]));
+
+    let save = |widgets: Value| {
+        request(
+            Method::PUT,
+            "/api/v1/dashboards/home",
+            &As::Admin,
+            Some(json!({ "widgets": widgets })),
+        )
+    };
+    let clock = json!({ "id": "c", "kind": "clock", "title": "Clock", "span": 4, "config": {} });
+    let (status, page) = call(&app, save(json!([clock]))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["automatic"], false);
+
+    // Left out on purpose is not new, what joins afterwards is.
+    add("lamp_two", "Bed lamp", now + chrono::Duration::minutes(1)).await;
+    let (_, missing) = call(&app, get("/api/v1/dashboards/home/missing")).await;
+    assert_eq!(
+        missing["devices"],
+        json!([{ "id": "lamp_two", "name": "Bed lamp" }])
+    );
+    assert!(missing["widgets"].to_string().contains("light.lamp_two"));
+
+    let too_many: Vec<Value> = (0..97)
+        .map(|n| json!({ "id": format!("c{n}"), "kind": "clock", "title": "Clock", "span": 4, "config": {} }))
+        .collect();
+    assert!(call(&app, save(json!(too_many))).await.0.is_client_error());
+
+    let reset = request(
+        Method::POST,
+        "/api/v1/dashboards/home/reset",
+        &As::Admin,
+        None,
+    );
+    let (status, page) = call(&app, reset).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["automatic"], true);
+    assert!(page.to_string().contains("light.lamp_two"));
+}
+
+#[tokio::test]
+async fn two_scenes_may_have_the_same_name() {
+    let home = TempHome::new();
+    let app = app(&home).await;
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let (status, body) = call(
+            &app,
+            request(
+                Method::POST,
+                "/api/v1/scenes",
+                &As::Admin,
+                Some(json!({ "id": "", "name": "Reading", "description": "", "entities": [] })),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        ids.push(body["scene"]["id"].clone());
+    }
+    assert_eq!(ids, ["reading", "reading_2"]);
 }

@@ -7,6 +7,8 @@ import type {
   BridgeItem,
   DashboardLayoutResponse,
   DashboardWidgetDto,
+  DesignAnswer,
+  DesignOptions,
   DeviceItem,
   EnergyDashboard,
   EntityItem,
@@ -32,12 +34,13 @@ export const homeApi = {
   resetDashboard(id: string): Promise<DashboardLayoutResponse> {
     return api.post<DashboardLayoutResponse>(`/api/v1/dashboards/${encodeURIComponent(id)}/reset`, {});
   },
-  /** Proposes cards; nothing is saved. */
-  designDashboard(
-    id: string,
-    body: { focus: 'everyday' | 'climate' | 'energy' | 'display'; wish: string; ai: boolean }
-  ): Promise<{ widgets: DashboardWidgetDto[]; note: string; source: 'rules' | 'ai' }> {
+  /** Proposes layouts; nothing is saved. */
+  designDashboard(id: string, body: { options: DesignOptions; wish: string; ai: boolean; style?: string }): Promise<DesignAnswer> {
     return api.post(`/api/v1/dashboards/${encodeURIComponent(id)}/design`, body);
+  },
+  /** Devices that joined lately and are not on this dashboard, with cards for them. */
+  missingDevices(id: string): Promise<{ devices: { id: string; name: string }[]; widgets: DashboardWidgetDto[] }> {
+    return api.get(`/api/v1/dashboards/${encodeURIComponent(id)}/missing`);
   },
   deleteDashboard(id: string): Promise<void> {
     return api.delete<void>(`/api/v1/dashboards/${encodeURIComponent(id)}`);

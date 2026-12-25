@@ -7,7 +7,6 @@
     KeyValue,
     PageHeader,
     PageLayout,
-    ResourceOverview,
     Segmented,
     Select,
     SignalBars,
@@ -21,7 +20,6 @@
     type IconName,
     type KeyValueItem,
     type RailIconName,
-    type ResourceItem,
     type TableColumn,
     type TopoDetail,
     type TopoLink,
@@ -58,7 +56,7 @@
 
   /** A bridge that is switched off is not a fault. */
   const bridgeTone = (b: BridgeItem): Tone | undefined => (b.enabled === false ? undefined : TONE[b.status]);
-  const bridgeWord = (b: BridgeItem) => (b.enabled === false ? 'Off' : WORD[b.status]);
+  const bridgeWord = (b: BridgeItem) => (b.enabled === false ? 'Off' : b.status === 'online' ? 'Connected' : 'Not connected');
 
   let query = $state('');
   let issues = $state(false);
@@ -78,49 +76,18 @@
   const lowBattery = (d: DeviceItem) => typeof d.batteryPct === 'number' && d.batteryPct <= 20;
   const problem = (d: DeviceItem) => d.status !== 'online' || weak(d) || lowBattery(d);
 
-  const overviewItems = $derived.by<ResourceItem[]>(() => {
-    const total = devices.length;
-    const online = devices.filter((d) => d.status === 'online').length;
+  /** The state of the network in one line: what is wrong, or that nothing is. */
+  const health = $derived.by(() => {
+    if (!devices.length) return { text: '', bad: '' };
+    const n = (count: number, one: string, many: string) => (count ? `${count} ${count === 1 ? one : many}` : '');
     const offline = devices.filter((d) => d.status === 'offline').length;
-
-    const withSignal = devices.filter((d) => typeof d.lqi === 'number');
-    const weakCount = withSignal.filter(weak).length;
-    const goodSignal = withSignal.length - weakCount;
-
-    const withBattery = devices.filter((d) => typeof d.batteryPct === 'number');
-    const lowBat = withBattery.filter(lowBattery).length;
-    const healthyBat = withBattery.length - lowBat;
-
-    return [
-      {
-        label: 'Online devices',
-        value: total ? online : null,
-        total,
-        caption: total ? `${online} of ${total} online` : 'No devices paired',
-        detail: offline ? `${offline} offline` : 'All reachable',
-        tone: offline > 0 ? 'warning' : 'success'
-      },
-      {
-        label: 'Signal quality',
-        value: withSignal.length ? goodSignal : null,
-        total: withSignal.length,
-        caption: withSignal.length
-          ? `${goodSignal} of ${withSignal.length} strong or fair`
-          : 'No signal telemetry',
-        detail: weakCount ? `${weakCount} weak signal` : 'No weak links',
-        tone: weakCount > 0 ? 'warning' : 'success'
-      },
-      {
-        label: 'Battery health',
-        value: withBattery.length ? healthyBat : null,
-        total: withBattery.length,
-        caption: withBattery.length
-          ? `${healthyBat} of ${withBattery.length} above 20%`
-          : 'No battery devices',
-        detail: lowBat ? `${lowBat} low battery` : 'All charged',
-        tone: lowBat > 0 ? 'warning' : 'success'
-      }
-    ];
+    const bad = [
+      n(offline, 'device offline', 'devices offline'),
+      n(bridges.filter((b) => b.enabled !== false && b.status !== 'online').length, 'connection down', 'connections down'),
+      n(devices.filter(weak).length, 'weak signal', 'weak signals'),
+      n(devices.filter(lowBattery).length, 'battery low', 'batteries low')
+    ].filter(Boolean);
+    return { text: `${devices.length} ${devices.length === 1 ? 'device' : 'devices'}${offline ? '' : ', all online'}`, bad: bad.join(', ') };
   });
 
   /** Switched off connections without devices say nothing about the network. */
@@ -344,7 +311,8 @@
     />
   {/snippet}
 
-  <ResourceOverview label="Device health" items={overviewItems} />
+  {#if devices.length || shownBridges.length}
+  <p class="tp-line">{health.text}{#if health.bad}, <span>{health.bad}</span>{/if}</p>
 
   <div class="u-toolbar tp-tools">
     <Segmented value={view} onchange={setView} items={[{ value: 'map', label: 'Map' }, { value: 'list', label: 'List' }]} />
@@ -353,6 +321,7 @@
     {#if roomOptions.length > 2}<Select aria-label="Room" options={roomOptions} bind:value={room} />{/if}
     <Button variant={issues ? 'primary' : 'secondary'} shortcut="Y" aria-pressed={issues} onclick={toggleIssues}>Issues only</Button>
   </div>
+  {/if}
 
   {#if filtered && shown.length === 0 && mapNodes.length < 2}
     <EmptyState align="start" title={issues && !query && !room ? 'No issues' : 'No matching devices'} description={issues && !query && !room ? 'Every device is reachable, with enough signal and battery.' : 'Nothing fits this filter.'}>
@@ -443,7 +412,9 @@
 </PageLayout>
 
 <style>
+  .tp-line { margin: 0; font-size: 14px; line-height: 20px; color: var(--ink-muted); }
+  .tp-line span { color: var(--warning); }
   .tp-tools { gap: var(--space-3); }
-  .tp-map { display: flex; flex-direction: column; height: max(440px, calc(100dvh - 312px)); }
+  .tp-map { display: flex; flex-direction: column; height: max(440px, calc(100dvh - 232px)); }
   .tp-low { color: var(--warning); font-weight: 500; }
 </style>

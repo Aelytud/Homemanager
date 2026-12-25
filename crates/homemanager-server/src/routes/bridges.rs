@@ -110,6 +110,22 @@ pub async fn delete_bridge_config(
     Ok(Json(json!({ "bridge": info })))
 }
 
+/// Tries the connection again right now.
+pub async fn retry_bridge(
+    user: Principal,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    user.require_permission(PERM_BRIDGES_MANAGE)
+        .map_err(|e| ApiError::forbidden(e.to_string()))?;
+    let info = state
+        .bridges
+        .retry_bridge(&id)
+        .await
+        .map_err(|e| ApiError::not_found(e.to_string()))?;
+    Ok(Json(json!({ "bridge": info })))
+}
+
 pub async fn pair_bridge(
     user: Principal,
     State(state): State<AppState>,

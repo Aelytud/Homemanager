@@ -155,7 +155,9 @@
         },
         "discovery": {
           "enabled": true,
+          "automatic": true,
           "networks": [],
+          "exclude": [],
           "hosts": []
         }
       }
@@ -839,7 +841,9 @@
           "$ref": "#/$defs/DiscoveryConfig",
           "default": {
             "enabled": true,
+            "automatic": true,
             "networks": [],
+            "exclude": [],
             "hosts": []
           }
         }
@@ -1009,15 +1013,28 @@
       "additionalProperties": false
     },
     "DiscoveryConfig": {
-      "description": "Finding boards and services by itself. Announcements (mDNS) only arrive in the same network\nsegment: in a container without host networking, list the networks to look through.",
+      "description": "Finding boards, brokers and servers by itself. The networks of the home follow from this\nmachine, the devices that are already connected and the browsers of signed-in people (behind a\nproxy that needs `server.trusted_proxies`); only private addresses are ever asked.",
       "type": "object",
       "properties": {
         "enabled": {
           "type": "boolean",
           "default": true
         },
+        "automatic": {
+          "description": "Find the networks without being told. Off: only `networks` and `hosts` are searched and\nannouncements (mDNS, SSDP) are ignored.",
+          "type": "boolean",
+          "default": true
+        },
         "networks": {
-          "description": "Private networks searched at the start and every hour, e.g. `192.168.1.0/24` (/22 at most).\nA person can start a search in the web interface without this.",
+          "description": "Private networks to search in addition, e.g. `192.168.1.0/24` (/22 at most). Normally not\nneeded.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "exclude": {
+          "description": "Networks or addresses to stay away from, of any size.",
           "type": "array",
           "items": {
             "type": "string"

@@ -8,37 +8,24 @@
     PageHeader,
     PageLayout,
     Status,
-    Table,
     errorMessage,
-    pushToast,
-    type TableColumn
+    pushToast
   } from '@aelytud/kronos-ui';
   import { homeApi } from '$lib/api/homemanager.js';
   import ConnectionFields from '$lib/components/ConnectionFields.svelte';
-  import { ConnectionForm, INTEGRATIONS, connectionProblem, connectionState } from '$lib/connection.svelte.js';
-  import { getBridges, saveBridgeConfig } from '$lib/state/home.svelte.js';
+  import { ConnectionForm, INTEGRATIONS, connectionProblem, connectionSince, connectionState } from '$lib/connection.svelte.js';
+  import NetworkSearch from '$lib/components/NetworkSearch.svelte';
+  import { discovery, type FoundItem } from '$lib/state/discovery.svelte.js';
+  import { getBridges, retryBridge, saveBridgeConfig } from '$lib/state/home.svelte.js';
   import { session } from '$lib/state/session.svelte.js';
   import type { BridgeConfigItem, BridgeItem } from '$lib/types/homemanager.js';
 
-  type Integration = (typeof INTEGRATIONS)[number];
   const canManage = $derived(session.can('bridges.manage'));
   const canAdd = $derived(canManage && session.can('devices.manage'));
   const bridges = $derived(getBridges());
   const used = $derived(bridges.filter((b) => b.enabled));
   const available = $derived(INTEGRATIONS.filter((i) => bridges.some((b) => b.id === i.id && !b.enabled)));
   const nameOf = (b: BridgeItem): string => INTEGRATIONS.find((i) => i.id === b.id)?.name ?? b.name;
-
-  const usedColumns = $derived<TableColumn<BridgeItem>[]>([
-    { key: 'name', label: 'Integration', text: nameOf },
-    { key: 'status', label: 'State', width: '32%', render: stateCell },
-    { key: 'deviceCount', label: 'Devices', num: true, text: (b) => b.deviceCount },
-    ...(canManage ? [{ key: 'actions', label: '', num: true, render: usedActions }] : [])
-  ]);
-  const availableColumns = $derived<TableColumn<Integration>[]>([
-    { key: 'name', label: 'Integration' },
-    { key: 'what', label: 'For', width: '60%' },
-    ...(canAdd ? [{ key: 'actions', label: '', num: true, render: availableActions }] : [])
-  ]);
 
   let configs = $state<BridgeConfigItem[]>([]);
   let loaded = $state(false);
@@ -75,35 +62,49 @@
   async function save(b: BridgeItem, enabled: boolean): Promise<void> {
     saving = true;
     try {
-      if (!enabled) form.load(b, configs.find((c) => c.id === b.id));
+      if (!enabled) form.load(b, configs.find((c) => c.id === b.id), true);
       form.enabled = enabled;
       await saveBridgeConfig(b.id, form.body());
       await loadConfigs();
       editing = null;
       removing = null;
-      pushToast({ title: enabled ? `${nameOf(b)} saved` : `${nameOf(b)} removed`, tone: 'success' });
+      pushToast({ title: enabled ? `${nameOf(b)} saved` : `${nameOf(b)} is off`, description: enabled ? undefined : 'Its settings are kept.', tone: 'success' });
     } catch (err) {
       pushToast({ title: errorMessage(err), tone: 'danger' });
     } finally {
       saving = false;
     }
   }
-</script>
 
-{#snippet stateCell(b: BridgeItem)}
-  {@const s = connectionState(b)}
-  <span class="hm-cell"><Status tone={s.tone}>{s.word}</Status>{#if s.tone === 'danger'}<small>{connectionProblem(b)}</small>{/if}</span>
-{/snippet}
-{#snippet usedActions(b: BridgeItem)}
-  <span class="acts">
-  {#if canAdd && b.id !== 'nut' && b.status === 'online'}<Button size="sm" variant="secondary" icon="plus" href={`/devices/add?kind=${b.id}`}>Add device</Button>{/if}
-  <Button size="sm" variant="ghost" disabled={!loaded} onclick={() => edit(b)}>Settings</Button>
-  <Button size="sm" variant="ghost" disabled={!loaded} onclick={() => (removing = b)}>Remove</Button>
-  </span>
-{/snippet}
-{#snippet availableActions(i: Integration)}
-  <Button size="sm" variant="secondary" icon="plus" href={`/devices/add?kind=${i.id}`}>Add</Button>
-{/snippet}
+  const failing = (b: BridgeItem) => connectionState(b).tone === 'danger';
+  // The remaining time until the next try counts down.
+  let tick = $state(0);
+  $effect(() => {
+    if (!used.some(failing)) return;
+    const t = setInterval(() => (tick += 1), 1000);
+    return () => clearInterval(t);
+  });
+  const sinceText = (b: BridgeItem) => (void tick, connectionSince(b));
+
+  let busy = $state<string | null>(null);
+  async function act(b: BridgeItem, what: () => Promise<unknown>): Promise<void> {
+    busy = b.id;
+    try {
+      await what();
+    } catch (err) {
+      pushToast({ title: errorMessage(err), tone: 'danger' });
+    } finally {
+      busy = null;
+    }
+  }
+  /** A server for this integration that was found somewhere else in the network. */
+  const elsewhere = (b: BridgeItem): FoundItem | undefined => (failing(b) ? discovery.items.find((f) => f.bridge === b.id && f.needs === 'nothing') : undefined);
+  async function use(f: FoundItem): Promise<void> {
+    await discovery.add(f.id, {});
+    await loadConfigs();
+    await discovery.refresh();
+  }
+</script>
 
 <PageLayout>
   {#snippet header()}
@@ -115,16 +116,46 @@
   {:else}
     <section class="in">
       <h2>In use</h2>
-      <Table columns={usedColumns} rows={used} rowKey={(b) => b.id}>
-        {#snippet empty()}Nothing yet. Add the first one below.{/snippet}
-      </Table>
+      <ul class="hm-rows">
+        {#each used as b (b.id)}
+          {@const s = connectionState(b)}
+          {@const other = canManage ? elsewhere(b) : undefined}
+          <li>
+            <span class="hm-cell">
+              <b>{nameOf(b)}</b>
+              <small class="in-state"><Status tone={s.tone}>{s.word}</Status>{#if b.deviceCount}<span>{b.deviceCount} {b.deviceCount === 1 ? 'device' : 'devices'}</span>{/if}{#if b.failingSince}<span>{sinceText(b)}</span>{/if}</small>
+              {#if failing(b)}<small class="in-why">{connectionProblem(b)}</small>{/if}
+              {#if other}<span class="in-other"><span>{other.name} found at {other.host}</span><Button size="sm" variant="secondary" loading={busy === b.id} disabled={busy !== null} onclick={() => void act(b, () => use(other))}>Use it</Button></span>{/if}
+            </span>
+            {#if canManage}
+              <span class="acts">
+                {#if canAdd && b.id !== 'nut' && b.status === 'online'}<Button size="sm" variant="secondary" icon="plus" href={`/devices/add?kind=${b.id}`}>Add device</Button>{/if}
+                {#if failing(b)}<Button size="sm" variant="ghost" disabled={busy !== null} onclick={() => void act(b, () => retryBridge(b.id))}>Try again</Button>{/if}
+                <Button size="sm" variant="ghost" disabled={!loaded} onclick={() => edit(b)}>Settings</Button>
+                <!-- Nothing depends on a connection that never stood, so it goes without a question. -->
+                <Button size="sm" variant={failing(b) ? 'secondary' : 'ghost'} disabled={!loaded || saving} onclick={() => (failing(b) && b.deviceCount === 0 ? void save(b, false) : (removing = b))}>Turn off</Button>
+              </span>
+            {/if}
+          </li>
+        {:else}
+          <li><span class="in-none">Nothing connected yet.</span></li>
+        {/each}
+      </ul>
     </section>
     {#if available.length}
       <section class="in">
         <h2>Available</h2>
-        <Table columns={availableColumns} rows={available} rowKey={(i) => i.id} />
+        <ul class="hm-rows">
+          {#each available as i (i.id)}
+            <li><span class="hm-cell"><b>{i.name}</b><small>{i.what}</small></span>{#if canAdd}<Button size="sm" variant="secondary" icon="plus" href={`/devices/add?kind=${i.id}`}>Add</Button>{/if}</li>
+          {/each}
+        </ul>
       </section>
     {/if}
+    <section class="in">
+      <h2>Network</h2>
+      <NetworkSearch />
+    </section>
   {/if}
 </PageLayout>
 
@@ -138,9 +169,9 @@
 
 <ConfirmDialog
   open={removing !== null}
-  title={`Remove ${removing ? nameOf(removing) : ''}`}
-  description="Homemanager stops reading it and its devices no longer update. The settings are kept, so you can add it again."
-  confirmLabel="Remove"
+  title={`Turn off ${removing ? nameOf(removing) : ''}?`}
+  description="Homemanager stops reading it and its devices no longer update. Its settings and devices are kept, so you can turn it on again."
+  confirmLabel="Turn off"
   tone="danger"
   loading={saving}
   onconfirm={() => removing && void save(removing, false)}
@@ -150,5 +181,9 @@
 <style>
   .in + .in { margin-top: var(--space-10, 40px); }
   .acts { display: inline-flex; gap: var(--space-1); }
+  .in-other { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); margin-top: var(--space-2); font-size: 13px; }
+  .in .in-state { display: flex; flex-wrap: wrap; gap: 0 var(--space-4); }
+  .in-why { max-width: 72ch; }
+  .in-none { color: var(--ink-muted); }
   .in h2 { margin: 0 0 var(--space-3); font-size: 16px; line-height: 24px; font-weight: 600; }
 </style>

@@ -11,7 +11,7 @@ cargo run --bin homemanager -- serve --config examples/homemanager.dev.yaml # AP
 (cd web && npm install && npm run dev)                                      # http://localhost:5173
 ```
 
-`homemanager.dev.yaml` uses the simulator bridge, the in-memory store and `auth.dev` (every
+`homemanager.dev.yaml` uses the in-memory store and `auth.dev` (every
 request is the admin `alex`). The home files come from `examples/home` and edits in the UI are
 written there. Optional services:
 

@@ -27,12 +27,18 @@
    * one tap per action, a room opens into a full sheet. The same card renders in the app
    * and on the display; only the surrounding colours and sizes differ.
    */
-  import { Button, CodeEditor, Dialog, EnergyFlow, Icon, Switch, TempStepper, TrendChart } from '@aelytud/kronos-ui';
+  import { Button, CodeEditor, Dialog, EnergyFlow, Icon, Switch, TempStepper } from '@aelytud/kronos-ui';
   import { getContext } from 'svelte';
   import CustomCard from './CustomCard.svelte';
-  import { api } from '$lib/api/client.js';
-  import { energyParts } from '$lib/energy.js';
-  import { entityCurrentTemp, entityIcon, entityTargetTemp, formatRunDetail, formatRunStatus, isControllable, isRunError, stateText } from '$lib/entity.js';
+  import EnergyChart from './EnergyChart.svelte';
+  import BatteryCard from './cards/BatteryCard.svelte';
+  import ConsumersCard from './cards/ConsumersCard.svelte';
+  import GraphCard from './cards/GraphCard.svelte';
+  import ListCard from './cards/ListCard.svelte';
+  import { alertsOf } from '$lib/alerts.js';
+  import { fullRows } from '$lib/dashboard.js';
+  import { energyParts, watts } from '$lib/energy.js';
+  import { entityCurrentTemp, entityTargetTemp, formatRunDetail, formatRunStatus, isControllable, isRunError } from '$lib/entity.js';
   import {
     getAreas,
     getAutomations,
@@ -45,7 +51,7 @@
   } from '$lib/state/home.svelte.js';
   import { session } from '$lib/state/session.svelte.js';
   import type { AreaItem } from '$lib/types/homemanager.js';
-  import { run } from '$lib/tiles/actions.js';
+  import { roomFacts, run } from '$lib/tiles/actions.js';
   import DeviceTile from '$lib/tiles/DeviceTile.svelte';
   import RoomSheet from '$lib/tiles/RoomSheet.svelte';
   import RoomTile from '$lib/tiles/RoomTile.svelte';
@@ -75,45 +81,29 @@
     return () => clearInterval(t);
   });
 
-  // History for sensor graphs.
-  let history = $state<{ labels: string[]; values: number[] }>({ labels: [], values: [] });
-  let historyState = $state<'loading' | 'ready' | 'error'>('loading');
-  $effect(() => {
-    if (kind !== 'sensor_graph' || !card.config.entityId) return;
-    let cancelled = false;
-    const id = String(card.config.entityId);
-    historyState = 'loading';
-    void api
-      .get<{ points: { recordedAt: string; numericValue?: number | null }[] }>(`/api/v1/entities/${encodeURIComponent(id)}/history?range=24h`)
-      .then((r) => {
-        if (cancelled) return;
-        history = { labels: r.points.map((p) => p.recordedAt.slice(11, 16)), values: r.points.map((p) => p.numericValue ?? 0) };
-        historyState = 'ready';
-      })
-      .catch(() => {
-        if (cancelled) return;
-        history = { labels: [], values: [] };
-        historyState = 'error';
-      });
-    return () => {
-      cancelled = true;
-    };
-  });
+  const alerts = $derived(kind === 'alerts' ? alertsOf(entities) : []);
+  const ALERT = 40;
+  let alertH = $state(0);
+  let alertW = $state(0);
+  // Wide cards put them side by side; the last place says how many are left.
+  const alertCols = $derived(Math.max(1, Math.floor(alertW / 300)));
+  const alertPlaces = $derived(alertCols * Math.max(1, Math.floor((alertH + 1) / ALERT)));
+  const alertShown = $derived(alerts.slice(0, alerts.length <= alertPlaces ? alertPlaces : Math.max(1, alertPlaces - 1)));
 
-  const alerts = $derived(
-    entities
-      .filter(
-        (e) =>
-          (e.domain === 'lock' && e.state !== 'locked') ||
-          (e.domain === 'binary_sensor' && String(e.attributes?.device_class ?? '').includes('door') && e.state === 'on') ||
-          (e.unit === 'ppm' && (e.numericValue ?? 0) >= 1000) ||
-          (e.unit === '%' && /battery/i.test(e.name) && (e.numericValue ?? 100) < 15)
-      )
-      .map((e) => ({
-        e,
-        text: e.domain === 'lock' ? `${e.name} is unlocked` : e.unit === 'ppm' ? `${e.name}: open a window` : e.unit === '%' ? `${e.name} battery low` : `${e.name} is open`
-      }))
-  );
+  /** The devices of a card that shows several; ones that are gone are left out. */
+  const many = $derived.by(() => {
+    const ids = Array.isArray(card.config.entityIds) ? card.config.entityIds : card.config.entityId ? [card.config.entityId] : [];
+    return ids.flatMap((id) => entities.find((e) => e.id === id) ?? []);
+  });
+  /** Rooms in the chosen order; a room added later goes to the end. */
+  const rooms = $derived.by(() => {
+    const ids = Array.isArray(card.config.areaIds) ? (card.config.areaIds as string[]) : [];
+    if (!ids.length) return areas;
+    const chosen = ids.flatMap((id) => areas.find((a) => a.id === id) ?? []);
+    return chosen.length ? chosen : areas;
+  });
+  const facts = $derived(area ? roomFacts(area.id) : null);
+  const outside = $derived(entities.find((e) => e.unit === '°C' && e.domain === 'sensor' && /outside|outdoor|garden|garten|balkon|balcony|terra|außen|weather/i.test(`${e.id} ${e.name}`)));
 
   const items = $derived(
     kind === 'controls' ? entities.filter(isControllable) : kind === 'sensors' ? entities.filter((e) => !isControllable(e) && e.domain !== 'climate') : []
@@ -128,28 +118,40 @@
   const fitRows = (n: number) => Math.max(1, Math.min(n, Math.floor((listH + 1) / ROW) || n));
   let roomW = $state(0);
   let roomH = $state(0);
-  /** Columns and rows for n tiles of at least minW × minH in w × h; as many as fit are shown. */
+  /** Columns and rows for n tiles in w × h: the split whose tiles come closest to a good shape. */
   function fitGrid(n: number, w: number, h: number, minW: number, minH: number, gap = 12) {
     if (!w || !h || !n) return { cols: Math.max(1, Math.min(n, 4)), rows: 1, shown: n };
     const maxRows = Math.max(1, Math.floor((h + gap) / (minH + gap)));
     const maxCols = Math.max(1, Math.floor((w + gap) / (minW + gap)));
-    const rows = Math.min(maxRows, Math.ceil(n / maxCols));
-    const cols = Math.min(maxCols, Math.ceil(n / rows));
-    return { cols, rows, shown: Math.min(n, cols * rows) };
+    let best = { cols: maxCols, rows: maxRows, shown: Math.min(n, maxCols * maxRows) };
+    let off = Infinity;
+    for (let cols = 1; cols <= Math.min(n, maxCols); cols++) {
+      const rows = Math.ceil(n / cols);
+      if (rows > maxRows) continue;
+      const shape = (w - gap * (cols - 1)) / cols / ((h - gap * (rows - 1)) / rows);
+      const score = Math.abs(Math.log(shape / 1.6)) + (n % cols ? 0.15 : 0);
+      if (score < off) {
+        off = score;
+        best = { cols, rows, shown: n };
+      }
+    }
+    return best;
   }
-  const roomGrid = $derived(fitGrid(areas.length, roomW, roomH, 150, 96));
+  const roomGrid = $derived(fitGrid(rooms.length, roomW, roomH, 130, 96));
+  const roomRows = $derived(fullRows(roomGrid.shown, roomGrid.cols));
   const autoAll = $derived(getAutomations());
   const autoShown = $derived(fitRows(autoAll.length) < autoAll.length ? fitRows(autoAll.length) - 1 : autoAll.length);
   const sceneGrid = $derived.by(() => {
     const n = getScenes().length;
     if (!sceneW || !sceneH || !n) return { cols: Math.max(1, n), rows: 1, shown: n };
     const rows = Math.max(1, Math.floor((sceneH + 12) / (52 + 12)));
-    const maxCols = Math.max(1, Math.floor((sceneW + 12) / (96 + 12)));
+    const maxCols = Math.max(1, Math.floor((sceneW + 12) / (132 + 12)));
     // Fewest rows that hold everything, else fill what fits.
     const needRows = Math.min(rows, Math.ceil(n / maxCols));
     const cols = Math.min(maxCols, Math.ceil(n / needRows));
     return { cols, rows: needRows, shown: Math.min(n, cols * needRows) };
   });
+  const sceneRows = $derived(fullRows(sceneGrid.shown, sceneGrid.cols));
 
   // Custom cards: edit the code in place; the page saves the dashboard when you press Save.
   const dash = getContext<{ save: () => Promise<void> } | undefined>('hm-dashboard');
@@ -201,7 +203,7 @@
   </Dialog>
 {:else if kind === 'entity'}
   {#if target}
-    <DeviceTile entity={target} showArea fill />
+    <DeviceTile entity={target} compact={h < 3 && target.domain === 'climate'} label={typeof card.config.label === 'string' ? card.config.label : undefined} showArea={!card.config.label} fill />
   {:else}
     <section class="hc">
       {@render head(card.title)}
@@ -218,6 +220,38 @@
       <p class="hc-empty">Room not found. Remove this card or pick another.</p>
     </section>
   {/if}
+{:else if kind === 'heading'}
+  <header class="hc-section">
+    {#if area}
+      <button type="button" onclick={() => (sheet = area)}>{area.name}<Icon name="chevron-right" size={16} /></button>
+      <span>{[facts?.temp ? `${facts.temp.numericValue?.toFixed(1)} °C` : '', facts?.humidity ? `${Math.round(facts.humidity.numericValue ?? 0)} %` : '', facts?.lights.length ? (facts.lit.length ? `${facts.lit.length} of ${facts.lights.length} lights on` : 'Lights off') : ''].filter(Boolean).join(', ')}</span>
+    {:else}
+      <h2>{card.title}</h2>
+    {/if}
+  </header>
+{:else if kind === 'devices' || kind === 'readings' || kind === 'climate_list'}
+  <ListCard title={card.title} entities={many} {kind} />
+{:else if kind === 'battery'}
+  {@const battery = getEnergy()?.flow.batteries.find((b) => b.deviceId === card.config.deviceId)}
+  {#if battery}
+    <BatteryCard title={card.title} {battery} />
+  {:else}
+    <section class="hc">
+      {@render head(card.title)}
+      <p class="hc-empty">{getEnergy() ? 'This battery is gone. Remove the card or pick another.' : ''}</p>
+    </section>
+  {/if}
+{:else if kind === 'consumers'}
+  <ConsumersCard title={card.title} />
+{:else if kind === 'energy_history'}
+  <section class="hc">
+    {@render head(card.title, getEnergy()?.totals.homeKwh ? `${getEnergy()!.totals.homeKwh.toFixed(1)} kWh used` : undefined, '/energy')}
+    {#if getEnergy()?.buckets.some((b) => b.homeKwh + b.solarKwh + b.gridImportKwh > 0)}
+      <div class="hc-energy" bind:clientHeight={flowH} style:--ec-height="{Math.max(80, flowH - 62)}px"><EnergyChart buckets={getEnergy()!.buckets} /></div>
+    {:else if getEnergy()}
+      {@render empty('No energy measured yet', 'The first hour shows up here once it is over.')}
+    {/if}
+  </section>
 {:else if kind === 'climate'}
   <section class="hc">
     {#if target}
@@ -234,7 +268,7 @@
   {@const energy = getEnergy()}
   {@const metered = Boolean(energy?.flow.metered)}
   <section class="hc">
-    {@render head(card.title, energy && metered ? `${(energy.flow.homeW / 1000).toFixed(2)} kW now` : undefined, '/energy')}
+    {@render head(card.title, energy && metered ? `${watts(energy.flow.homeW)} now` : undefined, '/energy')}
     {#if energy && metered}
       <div class="hc-flow" bind:clientHeight={flowH}>
         <EnergyFlow {...energyParts(energy.flow, energy.byDevice, Math.max(2, Math.floor((flowH - 20) / 64)))} fit={Math.max(160, flowH)} />
@@ -246,9 +280,9 @@
 {:else if kind === 'scenes'}
   {#if getScenes().length}
     <section class="hc is-plain">
-      <div class="hc-scenes" bind:clientWidth={sceneW} bind:clientHeight={sceneH} style:grid-template-columns="repeat({sceneGrid.cols}, minmax(0, 1fr))" style:grid-template-rows="repeat({sceneGrid.rows}, minmax(0, 1fr))">
-        {#each getScenes().slice(0, sceneGrid.shown) as s (s.id)}
-          <div class="hc-scene"><SceneButton scene={s} disabled={!session.can('automations.trigger')} /></div>
+      <div class="hc-scenes" bind:clientWidth={sceneW} bind:clientHeight={sceneH} style:grid-template-columns="repeat({sceneRows.tracks}, minmax(0, 1fr))" style:grid-template-rows="repeat({sceneGrid.rows}, minmax(0, 1fr))">
+        {#each getScenes().slice(0, sceneGrid.shown) as s, i (s.id)}
+          <div class="hc-scene" style:grid-column="span {sceneRows.span(i)}"><SceneButton scene={s} disabled={!session.can('automations.trigger')} /></div>
         {/each}
       </div>
     </section>
@@ -261,8 +295,8 @@
 {:else if kind === 'rooms'}
   {#if areas.length}
     <section class="hc is-plain">
-      <div class="hc-rooms" bind:clientWidth={roomW} bind:clientHeight={roomH} style:grid-template-columns="repeat({roomGrid.cols}, minmax(0, 1fr))" style:grid-template-rows="repeat({roomGrid.rows}, minmax(0, 1fr))">
-        {#each areas.slice(0, roomGrid.shown) as a (a.id)}<RoomTile area={a} onopen={(x) => (sheet = x)} />{/each}
+      <div class="hc-rooms" bind:clientWidth={roomW} bind:clientHeight={roomH} style:grid-template-columns="repeat({roomRows.tracks}, minmax(0, 1fr))" style:grid-template-rows="repeat({roomGrid.rows}, minmax(0, 1fr))">
+        {#each rooms.slice(0, roomGrid.shown) as a, i (a.id)}<div style:grid-column="span {roomRows.span(i)}"><RoomTile area={a} onopen={(x) => (sheet = x)} /></div>{/each}
       </div>
     </section>
   {:else}
@@ -274,45 +308,38 @@
 {:else if kind === 'clock'}
   <section class="hc is-plain hc-clock">
     <span class="hc-time">{now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-    <span class="hc-date">{now.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })}{(() => { const o = entities.find((e) => e.id.includes('outside') && e.unit === '°C'); return o ? ` · ${o.numericValue?.toFixed(0)}° outside` : ''; })()}</span>
+    <span class="hc-date">{now.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })}{outside?.numericValue != null ? `, ${outside.numericValue.toFixed(0)}° outside` : ''}</span>
   </section>
 {:else if kind === 'alerts'}
   <section class="hc">
     {@render head(card.title || 'Needs attention', alerts.length ? `${alerts.length}` : undefined)}
     {#if alerts.length}
-      <ul class="hc-alerts">
-        {#each alerts as a (a.e.id)}
-          <li>
-            <span class="hc-alert-ic"><Icon name={entityIcon(a.e)} size={18} /></span>
+      <ul class="hc-alerts" bind:clientHeight={alertH} bind:clientWidth={alertW} style:grid-template-columns="repeat({alertCols}, minmax(0, 1fr))">
+        {#each alertShown as a, i (a.entity.id)}
+          <li class:is-urgent={a.urgent} class:is-lined={i >= alertCols}>
+            <Icon name={a.icon} size={18} />
             <span>{a.text}</span>
-            {#if a.e.domain === 'lock'}<button type="button" class="hc-small" disabled={!session.can('devices.control')} onclick={() => void run(a.e, 'lock')}>Lock</button>{/if}
+            {#if a.detail}<em>{a.detail}</em>{/if}
+            {#if a.entity.domain === 'lock'}<Button size="sm" variant="secondary" disabled={!session.can('devices.control')} onclick={() => void run(a.entity, 'lock')}>Lock</Button>{/if}
           </li>
         {/each}
+        {#if alertShown.length < alerts.length && alertPlaces > 1}<li class="hc-more" class:is-lined={alertShown.length >= alertCols}><a href="/devices">{alerts.length - alertShown.length} more</a></li>{/if}
       </ul>
     {:else if entities.length === 0}
       {@render empty('Nothing to watch yet', 'Doors, locks, air quality and batteries show up here once devices are paired.')}
     {:else}
-      <p class="hc-calm"><Icon name="check-circle" size={20} />All doors closed and locked. Nothing needs you.</p>
+      <p class="hc-calm"><Icon name="check-circle" size={20} />{entities.some((e) => e.domain === 'lock') ? 'Everything is closed and locked.' : 'Nothing needs you right now.'}</p>
     {/if}
   </section>
 {:else if kind === 'sensor_graph'}
-  <section class="hc">
-    {#if target}
-      {@render head(card.title || target.name, stateText(target))}
-      {#if history.values.length}
-        <div class="hc-grow"><TrendChart label={card.title} values={history.values} labels={history.labels} unit={target.unit ?? ''} threshold={target.id.includes('co2') ? 1000 : undefined} /></div>
-      {:else if historyState === 'error'}
-        <p class="hc-empty">Could not load history.</p>
-      {:else if historyState === 'ready'}
-        <p class="hc-empty">No history recorded yet.</p>
-      {:else}
-        <p class="hc-empty">Loading history…</p>
-      {/if}
-    {:else}
+  {#if many.length}
+    <GraphCard title={card.title || many[0]!.name} entities={many} />
+  {:else}
+    <section class="hc">
       {@render head(card.title)}
-      <p class="hc-empty">{card.config.entityId ? `The sensor ${card.config.entityId} is gone. Remove this card or pick another.` : 'Pick a sensor in Edit dashboard.'}</p>
-    {/if}
-  </section>
+      <p class="hc-empty">{card.config.entityId || card.config.entityIds ? 'This sensor is gone. Remove the card or pick another.' : 'Pick a sensor in Edit dashboard.'}</p>
+    </section>
+  {/if}
 {:else if kind === 'automations'}
   <section class="hc">
     {@render head(card.title, undefined, '/automations')}
@@ -327,7 +354,7 @@
           <Switch label={a.name} hideLabel checked={a.enabled} disabled={!session.can('automations.trigger')} onchange={(on) => void toggleAutomation(a.id, on)} />
         </li>
       {/each}
-      {#if autoShown < autoAll.length}<li class="hc-more"><a href="/automations">+ {autoAll.length - Math.max(1, autoShown)} more</a></li>{/if}
+      {#if autoShown < autoAll.length}<li class="hc-more"><a href="/automations">{autoAll.length - Math.max(1, autoShown)} more</a></li>{/if}
     </ul>
   </section>
 {:else if kind === 'activity'}
@@ -374,9 +401,9 @@
   .hc-blank a:hover { text-decoration: underline; text-underline-offset: 3px; }
   .hc-blank a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
   .hc-list[hidden] { display: none; }
-  .hc { display: flex; flex-direction: column; gap: var(--space-4); height: 100%; min-height: 0; padding: var(--space-4) var(--space-5) var(--space-5); border-radius: var(--tile-radius, 20px); background: var(--tile-bg, var(--bg-100)); color: var(--ink); overflow: hidden; transition: background-color 220ms ease; }
+  .hc { display: flex; flex-direction: column; gap: var(--space-3); height: 100%; min-height: 0; padding: var(--space-4) var(--space-5) var(--space-5); border-radius: var(--tile-radius, 20px); background: var(--tile-bg, var(--bg-100)); color: var(--ink); overflow: hidden; transition: background-color 220ms ease; }
   .hc.is-plain { padding: 0; background: none; overflow: visible; }
-  .hc-head { display: flex; align-items: center; gap: var(--space-3); min-height: 32px; }
+  .hc-head { display: flex; align-items: center; gap: var(--space-3); min-height: 24px; flex: none; }
   .hc-title { display: inline-flex; align-items: center; gap: var(--space-1); padding: 0; border: 0; background: none; color: var(--ink); font: inherit; font-size: var(--tile-name, 16px); font-weight: 600; text-decoration: none; cursor: pointer; }
   span.hc-title { cursor: default; }
   .hc-title :global(svg) { color: var(--ink-subtle); }
@@ -409,15 +436,26 @@
   .hc-time { font-size: clamp(22px, min(19cqi, 48cqh), 132px); font-weight: 300; line-height: 1; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .hc-date { font-size: clamp(12px, min(4.6cqi, 12cqh), 18px); color: var(--ink-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-  .hc-alerts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); overflow: hidden; min-height: 0; }
-  .hc-alerts li { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3); border-radius: 14px; background: color-mix(in srgb, var(--warning) 14%, var(--tile-bg, var(--bg-100))); font-size: 15px; }
-  .hc-alerts li > span:nth-child(2) { flex: 1; }
-  .hc-alert-ic { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: color-mix(in srgb, var(--warning) 22%, transparent); color: var(--warning); }
+  .hc-alerts { display: grid; grid-auto-rows: 40px; align-content: start; column-gap: var(--space-6); list-style: none; flex: 1; margin: 0; padding: 0; overflow: hidden; min-height: 0; font-size: 14px; line-height: 20px; }
+  .hc-alerts li { display: flex; align-items: center; gap: var(--space-3); height: 40px; box-sizing: border-box; }
+  .hc-alerts li.is-lined { border-top: 1px solid var(--line); }
+  .hc-alerts li > :global(svg) { flex: none; color: var(--warning); }
+  .hc-alerts li.is-urgent, .hc-alerts li.is-urgent > :global(svg) { color: var(--danger); font-weight: 600; }
+  .hc-alerts li > span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hc-alerts em { font-style: normal; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+
+  .hc-section { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-4); height: 100%; padding-bottom: var(--space-1); }
+  .hc-section h2, .hc-section button { display: inline-flex; align-items: center; gap: var(--space-1); margin: 0; padding: 0; border: 0; background: none; color: var(--ink); font: inherit; font-size: 20px; line-height: 28px; font-weight: 600; }
+  .hc-section button { cursor: pointer; }
+  .hc-section button :global(svg) { color: var(--ink-subtle); }
+  .hc-section button:hover :global(svg) { color: var(--ink); }
+  .hc-section button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+  .hc-section span { font-size: 14px; line-height: 24px; color: var(--ink-muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hc-energy { flex: 1; min-height: 0; overflow: hidden; }
   .hc-calm { display: flex; align-items: center; gap: var(--space-3); margin: auto 0; color: var(--ink-muted); font-size: 15px; }
   .hc-calm :global(svg) { color: var(--success); }
 
   .hc-small { height: 34px; padding: 0 var(--space-4); border: 0; border-radius: 17px; background: var(--tile-well, var(--bg-200)); color: var(--ink); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
-  .hc-alerts .hc-small { background: var(--ink); color: var(--bg-000); }
   .hc-small:disabled { opacity: 0.5; cursor: not-allowed; }
 
   .hc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; flex: 1; overflow: hidden; min-height: 0; }

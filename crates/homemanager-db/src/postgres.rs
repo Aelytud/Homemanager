@@ -1087,6 +1087,7 @@ fn dashboard_from_row(r: &sqlx::postgres::PgRow) -> Result<DashboardLayout> {
         position: stored.position,
         widgets: stored.widgets,
         updated_at: r.get("updated_at"),
+        automatic: false,
     })
 }
 

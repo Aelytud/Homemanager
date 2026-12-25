@@ -21,7 +21,7 @@ use tokio::net::TcpStream;
 use tokio::sync::RwLock;
 use tracing::warn;
 
-use crate::{BridgeContext, ProtocolBridge};
+use crate::{BridgeContext, ProtocolBridge, Retry};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -55,6 +55,8 @@ impl NutBridge {
                 } else {
                     "Turned off".to_string()
                 },
+                failing_since: None,
+                next_try: None,
                 last_updated: Utc::now(),
             }),
             cfg,
@@ -76,6 +78,10 @@ impl NutBridge {
             info.entity_count = entities;
         }
         info.last_updated = Utc::now();
+        if status == DeviceStatus::Online {
+            info.failing_since = None;
+            info.next_try = None;
+        }
         ctx.registry.upsert_bridge(info.clone()).await;
     }
 
@@ -107,7 +113,7 @@ impl NutBridge {
             id: device_id.clone(),
             name: known
                 .as_ref()
-                .map_or_else(|| ups.to_string(), |d| d.name.clone()),
+                .map_or_else(|| ups_name(ups), |d| d.name.clone()),
             area_id: known.and_then(|d| d.area_id),
             protocol: Protocol::Nut,
             bridge_id: self.id.clone(),
@@ -146,7 +152,7 @@ impl NutBridge {
                 protocol: Protocol::Nut,
                 name: known
                     .as_ref()
-                    .map_or_else(|| format!("{ups} {}", r.name), |e| e.name.clone()),
+                    .map_or_else(|| format!("{} {}", device.name, r.name), |e| e.name.clone()),
                 domain: r.domain,
                 state: r.state.clone(),
                 numeric_value: r.value,
@@ -175,6 +181,24 @@ impl NutBridge {
             }
         }
         readings.len()
+    }
+}
+
+/// `rack` becomes "Rack UPS"; a name that already says so is only written like a name.
+fn ups_name(id: &str) -> String {
+    let words = id.replace(['_', '-'], " ");
+    let words = words.trim();
+    if words.eq_ignore_ascii_case("ups") {
+        return "UPS".to_string();
+    }
+    let mut chars = words.chars();
+    let name: String = chars
+        .next()
+        .map_or_default(|c| c.to_uppercase().chain(chars).collect());
+    if words.to_lowercase().contains("ups") {
+        name
+    } else {
+        format!("{name} UPS").trim().to_string()
     }
 }
 
@@ -345,7 +369,9 @@ impl ProtocolBridge for NutBridge {
         if !self.cfg.enabled {
             return;
         }
+        let mut retry = Retry::default();
         while !ctx.shutdown.is_cancelled() {
+            let mut wait = Duration::from_secs(self.cfg.poll_secs.max(5));
             match self.poll(&ctx).await {
                 Ok(counts) => {
                     let detail = format!("Reading {} UPS", counts.0);
@@ -353,14 +379,18 @@ impl ProtocolBridge for NutBridge {
                         .await;
                 }
                 Err(err) => {
-                    warn!(error = %format!("{err:#}"), "NUT server unavailable");
+                    let what = format!("NUT server at {}", self.cfg.endpoint());
+                    wait = retry
+                        .failed(&what, &err, self.info().await.status)
+                        .max(wait);
+                    retry.mark(&mut *self.info.write().await);
                     self.update_status(&ctx, DeviceStatus::Degraded, format!("{err:#}"), None)
                         .await;
                 }
             }
             tokio::select! {
                 () = ctx.shutdown.cancelled() => break,
-                () = tokio::time::sleep(Duration::from_secs(self.cfg.poll_secs.max(5))) => {}
+                () = tokio::time::sleep(wait) => {}
             }
         }
     }
@@ -397,6 +427,13 @@ mod tests {
         assert_eq!(get(UPS_LOAD).value, Some(180.0));
         assert_eq!(get(UPS_RUNTIME).value, Some(35.0));
         assert_eq!(get(UPS_STATE).state, "standby");
+    }
+
+    #[test]
+    fn names_a_ups_for_people() {
+        assert_eq!(ups_name("rack"), "Rack UPS");
+        assert_eq!(ups_name("ups"), "UPS");
+        assert_eq!(ups_name("ups_cellar"), "Ups cellar");
     }
 
     #[test]

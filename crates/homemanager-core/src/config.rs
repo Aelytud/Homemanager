@@ -140,6 +140,16 @@ impl kronos_config::AppConfig for Config {
             }
         });
         v.section("bridges", |v| {
+            for (field, list) in [
+                ("discovery.networks", &self.bridges.discovery.networks),
+                ("discovery.exclude", &self.bridges.discovery.exclude),
+            ] {
+                v.check(
+                    list.iter().all(|n| is_network(n)),
+                    field,
+                    "must be addresses or networks such as 192.168.1.0/24",
+                );
+            }
             let z = &self.bridges.zigbee_mqtt;
             v.check(
                 !z.enabled || !z.broker_host.trim().is_empty(),
@@ -240,15 +250,21 @@ pub struct BridgesConfig {
     pub discovery: DiscoveryConfig,
 }
 
-/// Finding boards and services by itself. Announcements (mDNS) only arrive in the same network
-/// segment: in a container without host networking, list the networks to look through.
+/// Finding boards, brokers and servers by itself. The networks of the home follow from this
+/// machine, the devices that are already connected and the browsers of signed-in people (behind a
+/// proxy that needs `server.trusted_proxies`); only private addresses are ever asked.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct DiscoveryConfig {
     pub enabled: bool,
-    /// Private networks searched at the start and every hour, e.g. `192.168.1.0/24` (/22 at most).
-    /// A person can start a search in the web interface without this.
+    /// Find the networks without being told. Off: only `networks` and `hosts` are searched and
+    /// announcements (mDNS, SSDP) are ignored.
+    pub automatic: bool,
+    /// Private networks to search in addition, e.g. `192.168.1.0/24` (/22 at most). Normally not
+    /// needed.
     pub networks: Vec<String>,
+    /// Networks or addresses to stay away from, of any size.
+    pub exclude: Vec<String>,
     /// Host names asked in addition to the usual ones (`mosquitto`, `matter-server`, …).
     pub hosts: Vec<String>,
 }
@@ -257,7 +273,9 @@ impl Default for DiscoveryConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            automatic: true,
             networks: Vec::new(),
+            exclude: Vec::new(),
             hosts: Vec::new(),
         }
     }
@@ -411,4 +429,31 @@ pub struct EsphomeNodeConfig {
 
 fn default_esphome_port() -> u16 {
     6053
+}
+
+/// An address, or a network in CIDR notation.
+fn is_network(text: &str) -> bool {
+    let (addr, bits) = match text.trim().split_once('/') {
+        Some((a, b)) => (a, b.parse::<u8>().ok()),
+        None => (text.trim(), Some(0)),
+    };
+    match (addr.parse::<std::net::IpAddr>(), bits) {
+        (Ok(ip), Some(b)) => b <= if ip.is_ipv4() { 32 } else { 128 },
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_network;
+
+    #[test]
+    fn networks_are_checked_before_the_start() {
+        for ok in ["10.10.11.0/24", " 192.168.1.4 ", "fd10:11::/56"] {
+            assert!(is_network(ok), "{ok}");
+        }
+        for bad in ["", "home", "10.0.0.0/33", "10.0.0.0/", "10.0.0/24"] {
+            assert!(!is_network(bad), "{bad}");
+        }
+    }
 }
