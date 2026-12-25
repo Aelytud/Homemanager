@@ -59,4 +59,4 @@ Helm chart `oci://ghcr.io/aelytud/charts/homemanager`; images `ghcr.io/aelytud/h
 
 ## License
 
-Apache-2.0
+[PolyForm Noncommercial 1.0.0](LICENSE): free to use, not for commercial purposes
