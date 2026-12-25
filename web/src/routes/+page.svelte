@@ -1,6 +1,6 @@
 <script lang="ts">
   import { setContext } from 'svelte';
-  import { Button, ConfirmDialog, DashboardGrid, Dialog, Input, PageHeader, PageLayout, Skeleton, Tabs, errorMessage, pushToast } from '@aelytud/kronos-ui';
+  import { Button, ConfirmDialog, DashboardGrid, Dialog, Input, PageHeader, PageGround, PageLayout, Skeleton, Tabs, errorMessage, pushToast } from '@aelytud/kronos-ui';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { alertsOf } from '$lib/alerts.js';
@@ -345,6 +345,7 @@
 
 <svelte:window onkeydown={keys} />
 
+<PageGround variant="constellation" strength={0.32}>
 <PageLayout>
   {#snippet header()}
     <PageHeader
@@ -440,6 +441,7 @@
     </div>
   {/if}
 </PageLayout>
+</PageGround>
 
 <CardDrawer bind:open={cardOpen} card={changing} onsave={saveCard} />
 <DesignDialog bind:open={designOpen} {tab} title={serverDash?.title ?? 'Home'} onuse={useDesign} />

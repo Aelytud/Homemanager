@@ -7,7 +7,7 @@
   import { onDestroy, untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { Button, Callout, ChoiceGrid, Icon, Input, Select, Steps, errorMessage, Reveal } from '@aelytud/kronos-ui';
+  import { Button, Callout, ChoiceGrid, Icon, Input, Select, Steps, errorMessage, Reveal, PageGround } from '@aelytud/kronos-ui';
   import FoundDevices from '$lib/components/FoundDevices.svelte';
   import NetworkSearch from '$lib/components/NetworkSearch.svelte';
   import ConnectionFields from '$lib/components/ConnectionFields.svelte';
@@ -142,6 +142,7 @@
   const steps = $derived([{ label: 'What is it' }, { label: kindId === 'esphome' ? 'Address' : 'Connect' }, { label: kindId === 'nut' ? 'Done' : 'Add device' }]);
 </script>
 
+<PageGround variant="contours" calm>
 <div class="u-main-col">
   <div class="u-flow">
     <a class="u-flow-back" href="/devices"><Icon name="arrow-left" size={14} /> Devices</a>
@@ -222,6 +223,7 @@
     {/if}
   </div>
 </div>
+</PageGround>
 
 <style>
   .ad-form { display: flex; flex-direction: column; gap: var(--space-4); }
