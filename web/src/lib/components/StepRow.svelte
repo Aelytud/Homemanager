@@ -1,7 +1,7 @@
 <script lang="ts">
   /** A line of an automation or scene: its fields and a button that removes it. */
   import type { Snippet } from 'svelte';
-  import { Button } from '@aelytud/kronos-ui';
+  import { Button, reveal } from '@aelytud/kronos-ui';
 
   interface Props {
     kind?: Snippet;
@@ -12,7 +12,7 @@
   let { kind, children, remove, onremove }: Props = $props();
 </script>
 
-<li class="sr" class:has-kind={!!kind}>
+<li class="sr" transition:reveal class:has-kind={!!kind}>
   {#if kind}<div class="sr-kind">{@render kind()}</div>{/if}
   <div class="sr-fields">{@render children()}</div>
   <div class="sr-x"><Button variant="ghost" icon="x" aria-label={remove} title={remove} onclick={onremove} /></div>

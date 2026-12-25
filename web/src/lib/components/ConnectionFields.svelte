@@ -1,6 +1,6 @@
 <script lang="ts">
   /** The fields of one connection. Only what is needed; the rest is under "More settings". */
-  import { Button, Input, Select } from '@aelytud/kronos-ui';
+  import { Button, Input, Select, reveal } from '@aelytud/kronos-ui';
   import type { ConnectionForm } from '$lib/connection.svelte.js';
   import { getAreas } from '$lib/state/home.svelte.js';
 
@@ -27,7 +27,7 @@
       </div>
       <div><Button size="sm" variant="ghost" iconRight={more ? 'chevron-up' : 'chevron-down'} aria-expanded={more} onclick={() => (more = !more)}>More settings</Button></div>
       {#if more}
-        <div class="cf-two">
+        <div class="cf-two" transition:reveal>
           <Input label="Zigbee2MQTT topic" bind:value={form.topic} />
           <Input label="Discovery prefix" bind:value={form.prefix} />
         </div>
@@ -35,7 +35,7 @@
     {/if}
   {:else if form.id === 'esphome'}
     {#each form.nodes as node, i (i)}
-      <fieldset>
+      <fieldset transition:reveal>
         <legend>{node.name || 'New board'}</legend>
         <div class="cf-two">
           <Input label="Name" bind:value={node.name} required placeholder="Hallway sensor" />

@@ -3,7 +3,7 @@
    * An automation as three questions: when does it start, does something else have to be true,
    * and what happens. Every line is a device from the home and words, no ids.
    */
-  import { Button, Combobox, Drawer, Input, Select, Switch, errorMessage, pushToast } from '@aelytud/kronos-ui';
+  import { Button, Combobox, Drawer, Input, Select, Switch, errorMessage, pushToast, reveal } from '@aelytud/kronos-ui';
   import { getAreas, getEntities, getScenes, saveAutomation } from '$lib/state/home.svelte.js';
   import { commandsFor, deviceChoices, hasStates, measures, obeys, statesOf } from '$lib/steps.js';
   import type { ActionDef, AutomationItem, ConditionDef, EntityItem, TriggerDef } from '$lib/types/homemanager.js';
@@ -184,7 +184,7 @@
         {/each}
       </ul>
     </section>
-    {#if failed}<p class="ae-bad" role="alert">{failed}</p>{/if}
+    {#if failed}<p class="ae-bad" role="alert" transition:reveal>{failed}</p>{/if}
   </form>
   {#snippet footer()}
     <Button variant="ghost" onclick={() => (open = false)}>Cancel</Button>

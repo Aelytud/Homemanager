@@ -1,6 +1,6 @@
 <script lang="ts">
   /* When the network was searched, and under "Advanced" where, why, and what to leave out. */
-  import { Button, SectionDisclosure, Switch, Table, TagInput, errorMessage, pushToast, relativeTime, type TableColumn } from '@aelytud/kronos-ui';
+  import { Button, SectionDisclosure, Switch, Table, TagInput, errorMessage, pushToast, relativeTime, type TableColumn, Reveal, reveal } from '@aelytud/kronos-ui';
   import { discovery, whyText, type FoundItem, type SearchedNetwork } from '$lib/state/discovery.svelte.js';
   import { session } from '$lib/state/session.svelte.js';
 
@@ -81,7 +81,7 @@
         <p>The search is turned off in the configuration file (bridges.discovery.enabled).</p>
       {:else}
         <Switch label="Search by itself" description="Looks for new devices after every start and then every few hours. It only asks who is there and never tries a password." checked={discovery.enabled} disabled={!allowed || saving} onchange={(on) => void save(on)} />
-        {#if discovery.enabled}
+        <Reveal when={discovery.enabled}>
           <Table columns={networkColumns} rows={discovery.searched} rowKey={(n) => n.network}>
             {#snippet empty()}No network searched yet.{/snippet}
           </Table>
@@ -90,14 +90,14 @@
               <TagInput label="Also search" value={values.networks} validate={network} placeholder="192.168.20.0/24" hint="Only for networks that are missing above" onchange={(v) => (edited = { ...values, networks: v })} />
               <TagInput label="Never search" value={values.exclude} validate={exclude} placeholder="192.168.1.50" hint={discovery.fixed.exclude.length ? `The configuration file also leaves out ${discovery.fixed.exclude.join(', ')}` : 'Addresses or whole networks'} onchange={(v) => (edited = { ...values, exclude: v })} />
               {#if edited}
-                <div class="ns-acts">
+                <div class="ns-acts" transition:reveal>
                   <Button type="submit" size="sm" variant="primary" loading={saving}>Save</Button>
                   <Button size="sm" variant="ghost" onclick={() => (edited = null)}>Cancel</Button>
                 </div>
               {/if}
             </form>
           {/if}
-        {/if}
+        </Reveal>
         {#if discovery.ignored.length}<Table columns={ignoredColumns} rows={discovery.ignored} rowKey={(f) => f.id} />{/if}
       {/if}
     </div>

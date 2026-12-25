@@ -4,7 +4,7 @@
    * a wish in plain words change all of them at once. A layout is used as a whole, or single
    * cards of it go onto the page as it is.
    */
-  import { Button, Callout, Checkbox, Dialog, Input, MultiSelect, Segmented, Skeleton, errorMessage } from '@aelytud/kronos-ui';
+  import { Button, Callout, Checkbox, Dialog, Input, MultiSelect, Segmented, Skeleton, errorMessage, Reveal, reveal } from '@aelytud/kronos-ui';
   import { api } from '$lib/api/client.js';
   import { homeApi } from '$lib/api/homemanager.js';
   import { cardKey, fromDto } from '$lib/dashboard.js';
@@ -134,7 +134,7 @@
     <div class="dd-side">
       <Input label="Wish" optional placeholder="Office first, no automations" maxlength={500} bind:value={wish} oninput={typed} />
       {#if wish.trim() && answer && (answer.wish.understood.length || answer.wish.unclear.length)}
-        <div class="dd-said" aria-live="polite">
+        <div class="dd-said" transition:reveal aria-live="polite">
           {#each answer.wish.understood as u (u)}<p>{u}</p>{/each}
           {#each answer.wish.unclear as u (u)}<p class="is-unclear">Not understood: {u}</p>{/each}
         </div>
@@ -155,7 +155,7 @@
         <MultiSelect label="Leave out rooms" optional placeholder="All rooms are in" options={getAreas().map((a) => ({ value: a.id, label: a.name }))} bind:value={options.skipRooms} onchange={() => void load()} />
       {/if}
       {#if changed}
-        <p class="dd-note">
+        <p class="dd-note" transition:reveal>
           {#if options.without.length}{options.without.length} {options.without.length === 1 ? 'card' : 'cards'} left out.{/if}
           <button type="button" onclick={startOver}>Start over</button>
         </p>
@@ -164,7 +164,7 @@
         <div class="dd-ai">
           <Button size="sm" variant="secondary" loading={aiBusy} onclick={() => void askAi()}>{ai === 'ollama' ? 'Ask the local AI' : 'Ask Claude'}</Button>
           <p class="dd-note">{ai === 'ollama' ? 'One more proposal. It runs in your network.' : 'One more proposal. Sends the names of rooms, devices, scenes and automations to Anthropic.'}</p>
-          {#if aiError}<Callout tone="danger" word="No proposal">{aiError}</Callout>{/if}
+          <Reveal when={aiError}><Callout tone="danger" word="No proposal">{aiError}</Callout></Reveal>
         </div>
       {/if}
     </div>

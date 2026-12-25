@@ -7,7 +7,7 @@
   import { onDestroy, untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { Button, Callout, ChoiceGrid, Icon, Input, Select, Steps, errorMessage } from '@aelytud/kronos-ui';
+  import { Button, Callout, ChoiceGrid, Icon, Input, Select, Steps, errorMessage, Reveal } from '@aelytud/kronos-ui';
   import FoundDevices from '$lib/components/FoundDevices.svelte';
   import NetworkSearch from '$lib/components/NetworkSearch.svelte';
   import ConnectionFields from '$lib/components/ConnectionFields.svelte';
@@ -176,7 +176,7 @@
           <Input label="Address" bind:value={board.host} required placeholder="hallway-sensor.lan" />
           <Input label="Encryption key" optional bind:value={board.key} autocomplete="off" hint="In the YAML of the board under api, encryption, key" />
         </div>
-        {#if failure}<Callout tone="danger" word="Not added">{failure}</Callout>{/if}
+        <Reveal when={failure}><Callout tone="danger" word="Not added">{failure}</Callout></Reveal>
         <FoundDevices bridge={kindId} network={false} />
         <footer class="u-flow-foot">
           <Button variant="ghost" icon="chevron-left" href="/devices/add">Back</Button>
@@ -188,9 +188,9 @@
       <form class="u-flow-card" aria-labelledby="ad-title" onsubmit={(e) => { e.preventDefault(); void connect(); }}>
         <header class="u-flow-head"><h1 id="ad-title" class="u-flow-title">Connect {kind.name}</h1><p class="u-flow-lede">{kind.via} This is needed once.</p></header>
         <ConnectionFields {form} />
-        {#if !connecting && (failure || (bridge?.enabled && bridge.status !== 'online' && !editing))}
+        <Reveal when={!connecting && (failure || (bridge?.enabled && bridge.status !== 'online' && !editing))}>
           <Callout tone="danger" word="Not connected">{failure ?? (bridge ? connectionProblem(bridge) : '')}</Callout>
-        {/if}
+        </Reveal>
         <footer class="u-flow-foot">
           {#if editing}<Button variant="ghost" onclick={() => (editing = false)}>Cancel</Button>{:else}<Button variant="ghost" icon="chevron-left" href="/devices/add">Back</Button>{/if}
           <span class="u-flow-foot-spacer"></span>
@@ -206,7 +206,7 @@
           {#if kindId !== 'nut'}<p class="ad-say" role="status">{left ? `${clock} left` : 'The search runs for two minutes.'}</p>{/if}
         </header>
         {#if kindId === 'matter'}<Input label="Pairing code" bind:value={code} required placeholder="3497 011 2332" />{/if}
-        {#if failure}<Callout tone="danger" word="Not found">{failure}</Callout>{/if}
+        <Reveal when={failure}><Callout tone="danger" word="Not found">{failure}</Callout></Reveal>
         <FoundDevices bridge={kindId} network={false} />
         <footer class="u-flow-foot">
           <Button variant="ghost" icon="chevron-left" href="/devices/add">Back</Button>

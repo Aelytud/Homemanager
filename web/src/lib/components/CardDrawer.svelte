@@ -32,7 +32,7 @@
 
 <script lang="ts">
   /** Adds a card to a dashboard or changes one that is there. */
-  import { CodeEditor, Combobox, Input, MultiSelect, Select, WidgetPicker } from '@aelytud/kronos-ui';
+  import { CodeEditor, Combobox, Input, MultiSelect, Select, WidgetPicker, reveal } from '@aelytud/kronos-ui';
   import { isControllable, plainName } from '$lib/entity.js';
   import { getAreas, getEnergy, getEntities } from '$lib/state/home.svelte.js';
   import type { EntityItem } from '$lib/types/homemanager.js';
@@ -215,7 +215,7 @@
       {:else if o.needs}
         <Combobox label={o.needs === 'climate' ? 'Thermostat' : 'Device'} options={choices} bind:value={one} placeholder="Search by name or room" />
       {/if}
-      {#if !ready}<p>The preview shows an example until you pick something.</p>{/if}
+      {#if !ready}<p transition:reveal>The preview shows an example until you pick something.</p>{/if}
       {#if o.kind !== 'clock' && o.kind !== 'scenes' && o.kind !== 'rooms'}<Input label="Title" optional placeholder={nameFor(o, config)} bind:value={title} />{/if}
       {#if o.kind === 'custom'}<CodeEditor bind:value={code} language="text" label="Code" height="300px" />{/if}
       {#if !card}<p>It goes at the end of the page. You can move and resize it there.</p>{/if}

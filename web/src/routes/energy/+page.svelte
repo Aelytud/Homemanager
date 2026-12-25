@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { EnergyFlow, AreaChart, Button, Callout, PageHeader, PageLayout, Table, TimeRangePicker, errorMessage, type AreaSeries, type RangeOption, type TableColumn } from '@aelytud/kronos-ui';
+  import { EnergyFlow, AreaChart, Button, Callout, PageHeader, PageLayout, Table, TimeRangePicker, errorMessage, type AreaSeries, type RangeOption, type TableColumn, Reveal } from '@aelytud/kronos-ui';
   import { getEnergy, getOverview, refreshEnergy, refreshOverview } from '$lib/state/home.svelte.js';
   import { untrack } from 'svelte';
   import { session } from '$lib/state/session.svelte.js';
@@ -128,7 +128,7 @@
   {/snippet}
 
   <div class="en">
-    {#if failure}<Callout tone="danger" word="Refresh failed">{failure}</Callout>{/if}
+    <Reveal when={failure}><Callout tone="danger" word="Refresh failed">{failure}</Callout></Reveal>
 
     {#if energy && flow && t && metered}
       <section>

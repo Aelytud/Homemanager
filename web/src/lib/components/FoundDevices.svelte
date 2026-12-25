@@ -4,7 +4,7 @@
    * boards, brokers and servers in the network that can be connected. Name and room are filled
    * in with a guess, so one press is usually enough. All rows share the same columns.
    */
-  import { Button, Icon, Input, Select, errorMessage, pushToast } from '@aelytud/kronos-ui';
+  import { Button, Icon, Input, Select, errorMessage, pushToast, reveal } from '@aelytud/kronos-ui';
   import { goto } from '$app/navigation';
   import { connectionProblem, integrationName, slug } from '$lib/connection.svelte.js';
   import { deviceIcon, deviceSummary } from '$lib/entity.js';
@@ -206,13 +206,13 @@
               {#if board(f)}{@render fields(f.id, f.name, areaOf(f.id, roomValue(f.room)), f.room)}{/if}
               {#if open === f.id}
                 {#if f.needs === 'key'}
-                  <span class="fd-key"><Input label="Encryption key" bind:value={secret.key} required autocomplete="off" hint="In the YAML of the board under api, encryption, key" /></span>
+                  <span class="fd-key" transition:reveal><Input label="Encryption key" bind:value={secret.key} required autocomplete="off" hint="In the YAML of the board under api, encryption, key" /></span>
                 {:else if f.needs === 'login'}
-                  <span class="fd-user"><Input label="User" bind:value={secret.username} autocomplete="off" /></span>
-                  <span class="fd-pass"><Input label="Password" type="password" bind:value={secret.password} autocomplete="new-password" /></span>
+                  <span class="fd-user" transition:reveal><Input label="User" bind:value={secret.username} autocomplete="off" /></span>
+                  <span class="fd-pass" transition:reveal><Input label="Password" type="password" bind:value={secret.password} autocomplete="new-password" /></span>
                 {/if}
               {/if}
-              {#if problem[f.id]}<p class="fd-problem" role="alert">{problem[f.id]}</p>{/if}
+              {#if problem[f.id]}<p class="fd-problem" role="alert" transition:reveal>{problem[f.id]}</p>{/if}
               <span class="fd-acts">
                 {#if open === f.id}
                   <Button variant="ghost" onclick={() => (open = null)}>Cancel</Button>
@@ -231,7 +231,7 @@
               <span class="fd-text" class:is-wide={d.status === 'pairing'}><b>{product(d)}</b><small>{summary(d)}</small></span>
               {#if d.status !== 'pairing'}
                 {@render fields(d.id, d.name, deviceArea(d), discovery.rooms[d.id])}
-                {#if problem[d.id]}<p class="fd-problem" role="alert">{problem[d.id]}</p>{/if}
+                {#if problem[d.id]}<p class="fd-problem" role="alert" transition:reveal>{problem[d.id]}</p>{/if}
                 <span class="fd-acts"><Button type="submit" variant="secondary" loading={busy === d.id} disabled={busy !== null && busy !== d.id}>Add</Button></span>
               {/if}
             </form>
