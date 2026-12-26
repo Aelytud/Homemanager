@@ -8,3 +8,5 @@ web/.npmrc
 .env.*
 *.log
 .DS_Store
+# written by the server when it runs without a database
+rbac-groups.json
