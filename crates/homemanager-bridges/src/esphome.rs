@@ -233,7 +233,7 @@ fn decode_proto_fields(payload: &[u8]) -> Result<Vec<(u64, ProtoVal<'_>)>> {
             2 => {
                 let len = usize::try_from(decode_varint(payload, &mut idx)?)
                     .map_err(|_| anyhow!("length overflow"))?;
-                if idx + len > payload.len() {
+                if len > payload.len() - idx {
                     bail!("unexpected EOF reading bytes field");
                 }
                 out.push((field_num, ProtoVal::Bytes(&payload[idx..idx + len])));
@@ -255,6 +255,13 @@ fn decode_proto_fields(payload: &[u8]) -> Result<Vec<(u64, ProtoVal<'_>)>> {
     Ok(out)
 }
 
+/// Same as an encrypted frame can hold.
+const MAX_FRAME: usize = 65_535;
+/// Preamble and two numbers of up to ten bytes.
+const MAX_HEADER: usize = 21;
+/// More than any board has.
+const MAX_ENTITIES: usize = 500;
+
 fn decode_next_frame(buf: &mut Vec<u8>) -> Result<Option<(u64, Vec<u8>)>> {
     if buf.is_empty() {
         return Ok(None);
@@ -266,13 +273,18 @@ fn decode_next_frame(buf: &mut Vec<u8>) -> Result<Option<(u64, Vec<u8>)>> {
         bail!("unexpected ESPHome preamble byte 0x{:02x}", buf[0]);
     }
     let mut idx = 1;
-    let Ok(len_u64) = decode_varint(buf, &mut idx) else {
-        return Ok(None);
+    let header =
+        decode_varint(buf, &mut idx).and_then(|len| Ok((len, decode_varint(buf, &mut idx)?)));
+    let (len, msg_type) = match header {
+        Ok(header) => header,
+        // The rest of the header may still be on its way.
+        Err(_) if buf.len() < MAX_HEADER => return Ok(None),
+        Err(err) => return Err(err),
     };
-    let Ok(msg_type) = decode_varint(buf, &mut idx) else {
-        return Ok(None);
-    };
-    let len = usize::try_from(len_u64).map_err(|_| anyhow!("frame too large"))?;
+    let len = usize::try_from(len)
+        .ok()
+        .filter(|len| *len <= MAX_FRAME)
+        .ok_or_else(|| anyhow!("frame too large"))?;
     if buf.len() < idx + len {
         return Ok(None);
     }
@@ -460,8 +472,10 @@ impl EsphomeBridge {
                 let Some(key) = find_u32(2) else {
                     return;
                 };
-                let obj_id = find_str(1).unwrap_or_else(|| format!("{key}"));
+                let short = |s: String| s.chars().take(200).collect::<String>();
+                let obj_id = find_str(1).map_or_else(|| format!("{key}"), short);
                 let name = find_str(3)
+                    .map(short)
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| obj_id.clone());
                 let has_light_brightness = msg_type == 15
@@ -470,7 +484,7 @@ impl EsphomeBridge {
                             *n == 12 && matches!(v, ProtoVal::Varint(x) if (*x & 2) != 0 || *x > 1)
                         }));
                 let unit = match msg_type {
-                    16 => find_str(6).filter(|s| !s.is_empty()),
+                    16 => find_str(6).map(short).filter(|s| !s.is_empty()),
                     13 => Some("%".to_string()),
                     15 if has_light_brightness => Some("%".to_string()),
                     46 => Some("°C".to_string()),
@@ -482,6 +496,10 @@ impl EsphomeBridge {
                     slugify(&node.id),
                     slugify(&obj_id)
                 );
+                if !self.may_add(ctx, node, key, &entity_id).await {
+                    warn!(node = %node.id, entity = %entity_id, "left out: it belongs to another device, or the board has too many");
+                    return;
+                }
                 let now = Utc::now();
                 let caps = match domain {
                     Domain::Switch => vec!["on_off".to_string()],
@@ -752,6 +770,35 @@ impl EsphomeBridge {
         }
     }
 
+    /// A board only gets ids nobody else has: `garage` with `door_open` is spelled like
+    /// `garage_door` with `open`.
+    async fn may_add(
+        &self,
+        ctx: &BridgeContext,
+        node: &EsphomeNodeConfig,
+        key: u32,
+        entity_id: &str,
+    ) -> bool {
+        {
+            let keys = self.entity_keys.read().await;
+            if !keys.contains_key(&(node.id.clone(), key))
+                && keys.keys().filter(|(id, _)| *id == node.id).count() >= MAX_ENTITIES
+            {
+                return false;
+            }
+        }
+        let Some(known) = ctx.registry.get_entity(entity_id).await else {
+            return true;
+        };
+        // What a removed board or device left behind may be taken over.
+        known.device_id == node.id
+            || if known.bridge_id == self.id {
+                !self.cfg.nodes.iter().any(|n| n.id == known.device_id)
+            } else {
+                ctx.registry.get_device(&known.device_id).await.is_none()
+            }
+    }
+
     async fn connect_node(&self, ctx: &BridgeContext, node: &EsphomeNodeConfig) -> Result<()> {
         let addr = format!("{}:{}", node.host, node.port);
         let stream = tokio::select! {
@@ -1008,5 +1055,34 @@ impl ProtocolBridge for EsphomeBridge {
                 "Configure node {host}:6053 via PUT /api/v1/bridges/esphome/config or homemanager.yaml"
             ),
         })
+    }
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::*;
+
+    #[test]
+    fn made_up_lengths_are_refused() {
+        let huge = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01];
+        let mut frame = vec![0x00];
+        frame.extend(huge);
+        frame.push(2);
+        assert!(name_from_hello(&frame).is_none());
+        assert!(decode_next_frame(&mut frame).is_err());
+
+        // A field that claims to be longer than its message.
+        let mut field = vec![0x0a];
+        field.extend(huge);
+        assert!(decode_proto_fields(&field).is_err());
+
+        // A number that never ends is an error, a header still on its way is not.
+        assert!(matches!(
+            decode_next_frame(&mut vec![0x00, 0xff, 0xff]),
+            Ok(None)
+        ));
+        let mut endless = vec![0xff; 64];
+        endless[0] = 0x00;
+        assert!(decode_next_frame(&mut endless).is_err());
     }
 }

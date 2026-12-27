@@ -72,6 +72,8 @@ const GONE_AFTER: u8 = 3;
 const FIRST_WAIT: Duration = Duration::from_mins(15);
 const LONGEST_WAIT: Duration = Duration::from_hours(6);
 const MAX_BROWSERS: usize = 8;
+/// Announcements cost nothing to make up.
+const MAX_FOUND: usize = 500;
 
 /// What has to be typed in before it can be added.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -551,6 +553,9 @@ impl Discovery {
                 || (&f.host, f.port) != (&found.host, found.port)
         });
         let old = list.get(&found.id);
+        if old.is_none() && list.len() >= MAX_FOUND {
+            return false;
+        }
         if let Some(old) = old {
             found.first_seen = old.first_seen;
             // A broker with a login does not say again that Zigbee2MQTT runs on it.
@@ -629,12 +634,19 @@ impl Discovery {
                     if self.enabled().await
                         && let Some(found) = from_announcement(kind, &info)
                     {
+                        let fence = self.fence().await;
+                        let left_alone = info
+                            .get_addresses()
+                            .iter()
+                            .any(|a| fence.excludes(a.to_ip_addr()));
                         let ip = found.host.parse::<IpAddr>();
-                        if ip.is_ok_and(|ip| !self.surroundings_allow(ip)) {
+                        if ip.is_ok_and(|ip| !fence.allows(ip)) || left_alone {
                             continue;
                         }
                         let found = found.named();
-                        names.insert(info.get_fullname().to_string(), found.id.clone());
+                        if names.len() < 2 * MAX_FOUND {
+                            names.insert(info.get_fullname().to_string(), found.id.clone());
+                        }
                         if self.add(found).await {
                             self.changed().await;
                         }
@@ -652,11 +664,6 @@ impl Discovery {
             }
         }
         let _ = daemon.shutdown();
-    }
-
-    /// Announcements come from the own network segment; only public addresses are left out.
-    fn surroundings_allow(&self, ip: IpAddr) -> bool {
-        is_home_address(ip) && !self.surroundings.internal().iter().any(|n| n.contains(&ip))
     }
 
     // --- Searching ------------------------------------------------------------------------------
@@ -951,7 +958,7 @@ fn from_announcement(kind: Kind, info: &mdns_sd::ResolvedService) -> Option<Foun
     f.announced = true;
     if kind == Kind::MatterDevice {
         // The host is only a random id, the code comes from the device.
-        f.host.clone_from(&instance);
+        f.host = clean(&instance);
         f.needs = Needs::Code;
         if let Some(name) = prop("DN") {
             f.name = clean(name);

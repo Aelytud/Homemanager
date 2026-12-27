@@ -147,14 +147,16 @@ pub struct AddDiscovered {
 const SECRETS: [&str; 2] = ["password", "encryption_key"];
 
 fn is_blank(v: Option<&Value>) -> bool {
-    v.is_none_or(|v| v.is_null() || v.as_str() == Some(""))
+    v.is_none_or(|v| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()))
 }
 
 /// Forms never get to see a secret, so they send it back empty: that means "as before", as long
-/// as it still goes to the same host.
+/// as it still goes to the same host and port.
 fn keep_secrets(new: &mut Value, old: &Value) {
     let host = |v: &Value| v.get("broker_host").or_else(|| v.get("host")).cloned();
-    if host(new) == host(old) && new.is_object() {
+    let port = |v: &Value| v.get("broker_port").or_else(|| v.get("port")).cloned();
+    let same_port = port(new).is_none_or(|p| port(old).is_none_or(|o| o == p));
+    if !is_blank(host(new).as_ref()) && host(new) == host(old) && same_port && new.is_object() {
         for key in SECRETS {
             if is_blank(new.get(key)) && !is_blank(old.get(key)) {
                 new[key] = old[key].clone();
@@ -694,6 +696,25 @@ fn points_at(endpoint: &str, host: &str, port: u16) -> bool {
     rest.split('/').next() == Some(at.as_str())
 }
 
+/// Commands that are counted under their own name.
+const ACTIONS: [&str; 12] = [
+    "turn_on",
+    "turn_off",
+    "toggle",
+    "open",
+    "close",
+    "stop",
+    "lock",
+    "unlock",
+    "set_brightness",
+    "set_color_temp",
+    "set_position",
+    "set_temperature",
+];
+
+/// Every board keeps a connection of its own.
+const MAX_NODES: usize = 200;
+
 fn build_bridge_from_record(
     base: &BridgesConfig,
     rec: Option<&BridgeConfigRecord>,
@@ -717,9 +738,10 @@ fn build_bridge_from_record(
             Ok(MatterBridge::new(cfg))
         }
         "zigbee_mqtt" => {
-            let mut cfg = rec
-                .and_then(|r| serde_json::from_value::<ZigbeeMqttConfig>(r.config.clone()).ok())
-                .unwrap_or_else(|| base.zigbee_mqtt.clone());
+            let own =
+                rec.and_then(|r| serde_json::from_value::<ZigbeeMqttConfig>(r.config.clone()).ok());
+            let is_own = own.is_some();
+            let mut cfg = own.unwrap_or_else(|| base.zigbee_mqtt.clone());
             if let Some(r) = rec {
                 cfg.enabled = r.enabled;
                 if !r.endpoint.trim().is_empty() && r.config.get("broker_host").is_none() {
@@ -733,6 +755,13 @@ fn build_bridge_from_record(
                         cfg.broker_host = stripped.to_string();
                     }
                 }
+            }
+            // The password of the configuration file is for the broker named there.
+            let named = &base.zigbee_mqtt;
+            if !is_own
+                && (&cfg.broker_host, cfg.broker_port) != (&named.broker_host, named.broker_port)
+            {
+                cfg.password = None;
             }
             if cfg.enabled && cfg.broker_host.trim().is_empty() {
                 return Err(anyhow!("zigbee_mqtt.broker_host is required"));
@@ -761,6 +790,9 @@ fn build_bridge_from_record(
                 .unwrap_or_else(|| base.esphome.clone());
             if let Some(r) = rec {
                 cfg.enabled = r.enabled;
+            }
+            if cfg.nodes.len() > MAX_NODES {
+                return Err(anyhow!("no more than {MAX_NODES} ESPHome boards"));
             }
             Ok(EsphomeBridge::new(cfg))
         }
@@ -800,10 +832,15 @@ impl CommandExecutor for BridgeManager {
         let start = std::time::Instant::now();
         let res = bridge.execute(&cmd).await;
         let outcome = if res.is_ok() { "ok" } else { "error" };
+        // Every new label is kept for good, so made-up names share one.
+        let action = ACTIONS
+            .into_iter()
+            .find(|a| *a == cmd.action)
+            .unwrap_or("other");
         metrics::counter!(
             "homemanager_bridge_commands_total",
             "protocol" => entity.protocol.as_str(),
-            "action" => cmd.action.clone(),
+            "action" => action,
             "outcome" => outcome
         )
         .increment(1);
@@ -998,6 +1035,16 @@ mod secret_tests {
         let mut moved = json!({ "broker_host": "b", "password": null });
         keep_secrets(&mut moved, &old);
         assert!(moved["password"].is_null());
+        // Neither must another port of it, nor a host that is not named.
+        let with_port = json!({ "broker_host": "a", "broker_port": 1883, "password": "p" });
+        for config in [
+            json!({ "broker_host": "a", "broker_port": 1884, "password": "" }),
+            json!({ "password": " " }),
+        ] {
+            let mut moved = config.clone();
+            keep_secrets(&mut moved, &with_port);
+            assert_eq!(moved, config);
+        }
         hide_secrets(&mut same);
         assert_eq!(same["has_password"], json!(true));
         assert!(!same.to_string().contains("\"k\""));
