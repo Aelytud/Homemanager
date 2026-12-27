@@ -1502,7 +1502,7 @@ dependencies = [
 
 [[package]]
 name = "homemanager-bridges"
-version = "0.9.18"
+version = "0.9.19"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1527,7 +1527,7 @@ dependencies = [
 
 [[package]]
 name = "homemanager-cli"
-version = "0.9.18"
+version = "0.9.19"
 dependencies = [
  "anyhow",
  "clap",
@@ -1550,7 +1550,7 @@ dependencies = [
 
 [[package]]
 name = "homemanager-core"
-version = "0.9.18"
+version = "0.9.19"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1573,7 +1573,7 @@ dependencies = [
 
 [[package]]
 name = "homemanager-db"
-version = "0.9.18"
+version = "0.9.19"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1591,7 +1591,7 @@ dependencies = [
 
 [[package]]
 name = "homemanager-server"
-version = "0.9.18"
+version = "0.9.19"
 dependencies = [
  "anthropic",
  "anyhow",
@@ -2170,8 +2170,8 @@ dependencies = [
 
 [[package]]
 name = "kronos-auth"
-version = "0.13.0"
-source = "git+https://github.com/Aelytud/KronosUI?tag=v0.13.0#5149b01443d3e9a151784bd4f514300bd2153567"
+version = "0.22.3"
+source = "git+https://github.com/Aelytud/KronosUI?tag=v0.22.3#cc1651a37f5573217a10da349a35f683238b55e9"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -2203,8 +2203,8 @@ dependencies = [
 
 [[package]]
 name = "kronos-config"
-version = "0.13.0"
-source = "git+https://github.com/Aelytud/KronosUI?tag=v0.13.0#5149b01443d3e9a151784bd4f514300bd2153567"
+version = "0.22.3"
+source = "git+https://github.com/Aelytud/KronosUI?tag=v0.22.3#cc1651a37f5573217a10da349a35f683238b55e9"
 dependencies = [
  "figment",
  "schemars 1.2.3",
@@ -2215,8 +2215,8 @@ dependencies = [
 
 [[package]]
 name = "kronos-db"
-version = "0.13.0"
-source = "git+https://github.com/Aelytud/KronosUI?tag=v0.13.0#5149b01443d3e9a151784bd4f514300bd2153567"
+version = "0.22.3"
+source = "git+https://github.com/Aelytud/KronosUI?tag=v0.22.3#cc1651a37f5573217a10da349a35f683238b55e9"
 dependencies = [
  "anyhow",
  "kronos-config",
@@ -2229,8 +2229,8 @@ dependencies = [
 
 [[package]]
 name = "kronos-http"
-version = "0.13.0"
-source = "git+https://github.com/Aelytud/KronosUI?tag=v0.13.0#5149b01443d3e9a151784bd4f514300bd2153567"
+version = "0.22.3"
+source = "git+https://github.com/Aelytud/KronosUI?tag=v0.22.3#cc1651a37f5573217a10da349a35f683238b55e9"
 dependencies = [
  "anyhow",
  "axum",
@@ -2253,8 +2253,8 @@ dependencies = [
 
 [[package]]
 name = "kronos-rbac"
-version = "0.13.0"
-source = "git+https://github.com/Aelytud/KronosUI?tag=v0.13.0#5149b01443d3e9a151784bd4f514300bd2153567"
+version = "0.22.3"
+source = "git+https://github.com/Aelytud/KronosUI?tag=v0.22.3#cc1651a37f5573217a10da349a35f683238b55e9"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2272,8 +2272,8 @@ dependencies = [
 
 [[package]]
 name = "kronos-telemetry"
-version = "0.13.0"
-source = "git+https://github.com/Aelytud/KronosUI?tag=v0.13.0#5149b01443d3e9a151784bd4f514300bd2153567"
+version = "0.22.3"
+source = "git+https://github.com/Aelytud/KronosUI?tag=v0.22.3#cc1651a37f5573217a10da349a35f683238b55e9"
 dependencies = [
  "metrics-exporter-prometheus",
  "schemars 1.2.3",
