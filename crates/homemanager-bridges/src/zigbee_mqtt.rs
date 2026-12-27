@@ -24,6 +24,15 @@ use crate::{BridgeContext, ProtocolBridge, Retry};
 
 /// Largest MQTT message taken or sent.
 const MAX_PACKET: usize = 32 * 1024 * 1024;
+/// Everything but the device list is small, and what a device sends is stored with each reading.
+const MAX_STATE: usize = 256 * 1024;
+
+/// A topic a device or a stranger named: no wildcard, nothing internal to the broker.
+pub(crate) fn is_plain_topic(topic: &str) -> bool {
+    (1..=250).contains(&topic.len())
+        && !topic.starts_with(['$', '/'])
+        && !topic.contains(|c: char| c == '+' || c == '#' || c.is_control())
+}
 
 pub struct ZigbeeMqttBridge {
     id: String,
@@ -243,6 +252,10 @@ impl ZigbeeMqttBridge {
         client: &AsyncClient,
     ) {
         let base = &self.cfg.base_topic;
+        if payload.len() > MAX_STATE && topic != format!("{base}/bridge/devices") {
+            warn!(topic, bytes = payload.len(), "MQTT message is too large");
+            return;
+        }
         if topic == format!("{base}/bridge/state") {
             let state = serde_json::from_str::<Value>(payload)
                 .ok()
@@ -575,7 +588,25 @@ impl ZigbeeMqttBridge {
         if own {
             return;
         }
+        // Nobody may have commands sent to the devices or the settings of Zigbee2MQTT this way.
+        let own_topics = format!("{}/", self.cfg.base_topic);
+        let named = |key: &str| cfg.get(key).and_then(Value::as_str);
+        let refused = named("command_topic")
+            .is_some_and(|t| !is_plain_topic(t) || t.starts_with(&own_topics))
+            || named("state_topic").is_some_and(|t| !is_plain_topic(t));
+        if refused {
+            warn!(topic, "left out: it names a topic that is not its own");
+            return;
+        }
         if let Some((device, entity, cmd_topic)) = parse_ha_discovery(topic, cfg) {
+            // An id without a prefix could be the one of a lock of another connection.
+            if let Some(known) = ctx.registry.get_entity(&entity.id).await
+                && known.protocol != Protocol::Mqtt
+                && ctx.registry.get_device(&known.device_id).await.is_some()
+            {
+                warn!(topic, entity = %entity.id, "left out: it belongs to another device");
+                return;
+            }
             self.persist_device(ctx, &device).await;
             if let Some(ct) = cmd_topic {
                 self.entity_topics
@@ -912,7 +943,14 @@ pub fn build_z2m_command_payload(cmd: &EntityCommand) -> Result<Value> {
                 .clamp(0.0, 100.0);
             Ok(json!({ "position": pos.round() }))
         }
-        _ => Ok(json!(cmd.params)),
+        "set_color_temp" => {
+            let mireds = ["colorTempMireds", "mireds", "color_temp"]
+                .iter()
+                .find_map(|k| cmd.params.get(*k).and_then(Value::as_u64))
+                .ok_or_else(|| anyhow!("missing 'mireds' param"))?;
+            Ok(json!({ "color_temp": mireds }))
+        }
+        other => Err(anyhow!("unsupported action: {other}")),
     }
 }
 

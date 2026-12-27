@@ -77,6 +77,17 @@ impl BridgeContext {
     }
 }
 
+/// An address for lists and the log, without a login or token in it.
+pub(crate) fn shown_url(url: &str) -> String {
+    let url = url.split(['?', '#']).next().unwrap_or_default();
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    let (host, path) = rest.find('/').map_or((rest, ""), |i| rest.split_at(i));
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    format!("{scheme}://{host}{path}")
+}
+
 /// Waits longer after every failed attempt and only logs what changed: a server that is not there
 /// costs one line in the log, not one every five seconds.
 #[derive(Debug, Default)]
@@ -1078,5 +1089,38 @@ mod connection_tests {
         assert_eq!(url_host("not an address"), None);
         assert!(points_at("ws://127.0.0.1:5580/ws", "127.0.0.1", 5580));
         assert!(!points_at("ws://127.0.0.1:5580/ws", "10.0.0.5", 5580));
+    }
+}
+
+#[cfg(test)]
+mod stranger_tests {
+    use super::*;
+    use crate::zigbee_mqtt::{build_z2m_command_payload, is_plain_topic};
+
+    #[test]
+    fn addresses_are_shown_without_logins() {
+        assert_eq!(
+            shown_url("ws://me:pw@host:3000/ws?token=x"),
+            "ws://host:3000/ws"
+        );
+        assert_eq!(shown_url("ws://host:3000"), "ws://host:3000");
+    }
+
+    #[test]
+    fn strangers_cannot_name_wide_topics() {
+        assert!(is_plain_topic("zigbee2mqtt/lamp"));
+        for topic in ["", "#", "a/+/b", "$SYS/broker", "a\nb"] {
+            assert!(!is_plain_topic(topic), "{topic}");
+        }
+    }
+
+    #[test]
+    fn unknown_commands_never_reach_a_device() {
+        let cmd = EntityCommand {
+            entity_id: "lock.door".to_string(),
+            action: "raw".to_string(),
+            params: json!({ "pin_code": 1 }),
+        };
+        assert!(build_z2m_command_payload(&cmd).is_err());
     }
 }

@@ -18,7 +18,7 @@ use homemanager_core::model::{
     PairingResponse, Protocol,
 };
 
-use crate::{BridgeContext, ProtocolBridge, Retry};
+use crate::{BridgeContext, ProtocolBridge, Retry, shown_url};
 
 pub struct MatterBridge {
     id: String,
@@ -41,7 +41,7 @@ impl MatterBridge {
                 name: "Matter Server".to_string(),
                 protocol: Protocol::Matter,
                 kind: "python-matter-server".to_string(),
-                endpoint: cfg.ws_url.clone(),
+                endpoint: shown_url(&cfg.ws_url),
                 enabled: cfg.enabled,
                 status: if cfg.enabled {
                     DeviceStatus::Pairing
@@ -913,7 +913,7 @@ impl ProtocolBridge for MatterBridge {
                     info!("matter-server connection closed, reconnecting");
                 }
                 Err(err) => {
-                    let what = format!("Matter server at {}", self.cfg.ws_url);
+                    let what = format!("Matter server at {}", shown_url(&self.cfg.ws_url));
                     wait = retry.failed(&what, &err, self.info().await.status);
                     retry.mark(&mut *self.info.write().await);
                     self.update_status(

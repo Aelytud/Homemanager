@@ -16,7 +16,7 @@ use homemanager_core::model::{
     PairingResponse, Protocol,
 };
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::sync::RwLock;
 use tracing::warn;
@@ -294,6 +294,10 @@ fn slug(name: &str) -> String {
         .collect()
 }
 
+const MAX_LINE: u64 = 4096;
+const MAX_LINES: usize = 1000;
+const MAX_UPS: usize = 32;
+
 /// All UPSes of the server with their variables.
 async fn read_all(host: &str, port: u16) -> Result<Vec<(String, HashMap<String, String>)>> {
     let stream = TcpStream::connect((host, port))
@@ -308,6 +312,9 @@ async fn read_all(host: &str, port: u16) -> Result<Vec<(String, HashMap<String, 
         {
             out.push((name.to_string(), HashMap::new()));
         }
+    }
+    if out.len() > MAX_UPS {
+        bail!("the NUT server names more than {MAX_UPS} UPS");
     }
     for (name, vars) in &mut out {
         for line in list(&mut io, &format!("LIST VAR {name}")).await? {
@@ -334,8 +341,11 @@ async fn list(io: &mut BufReader<TcpStream>, command: &str) -> Result<Vec<String
     let mut out = Vec::new();
     loop {
         let mut line = String::new();
-        if io.read_line(&mut line).await? == 0 {
+        if (&mut *io).take(MAX_LINE).read_line(&mut line).await? == 0 {
             bail!("the NUT server closed the connection");
+        }
+        if !line.ends_with('\n') || out.len() >= MAX_LINES {
+            bail!("the answer of the NUT server is too long");
         }
         let line = line.trim_end();
         if let Some(err) = line.strip_prefix("ERR ") {

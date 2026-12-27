@@ -19,7 +19,7 @@ use homemanager_core::model::{
 };
 
 use crate::zigbee_mqtt::slugify;
-use crate::{BridgeContext, ProtocolBridge, Retry};
+use crate::{BridgeContext, ProtocolBridge, Retry, shown_url};
 
 pub struct ZwaveBridge {
     id: String,
@@ -42,7 +42,7 @@ impl ZwaveBridge {
                 name: "Z-Wave JS UI".to_string(),
                 protocol: Protocol::Zwave,
                 kind: "zwave-js-ui".to_string(),
-                endpoint: cfg.ws_url.clone(),
+                endpoint: shown_url(&cfg.ws_url),
                 enabled: cfg.enabled,
                 status: if cfg.enabled {
                     DeviceStatus::Pairing
@@ -710,7 +710,7 @@ impl ProtocolBridge for ZwaveBridge {
                     info!("zwave-js connection closed, reconnecting");
                 }
                 Err(err) => {
-                    let what = format!("Z-Wave JS at {}", self.cfg.ws_url);
+                    let what = format!("Z-Wave JS at {}", shown_url(&self.cfg.ws_url));
                     wait = retry.failed(&what, &err, self.info().await.status);
                     retry.mark(&mut *self.info.write().await);
                     self.update_status(

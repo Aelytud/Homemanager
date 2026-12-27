@@ -763,13 +763,10 @@ impl Discovery {
         let mut named = read(&self.cfg.networks, Why::Configured);
         named.extend(read(&settings.networks, Why::Added));
         named.extend(extra.iter().map(|n| (*n, Why::Added)));
-        let chosen = networks::choose(
-            &named,
-            &seeds,
-            self.cfg.automatic,
-            &fence,
-            networks::router_answers,
-        )
+        let chosen = networks::choose(&named, &seeds, self.cfg.automatic, &fence, |ip| {
+            let allowed = fence.allows(ip.into());
+            async move { allowed && networks::router_answers(ip).await }
+        })
         .await;
 
         let mut hosts: Vec<String> = self.cfg.hosts.clone();
@@ -789,11 +786,19 @@ impl Discovery {
             }
         }
         for c in &chosen {
+            // Only a network a person wrote down may be one of the containers.
+            let by_person = named.iter().any(|(net, _)| *net == c.network);
             names.extend(
                 c.network
                     .hosts()
                     .map(IpAddr::V4)
-                    .filter(|ip| !fence.excludes(*ip))
+                    .filter(|ip| {
+                        if by_person {
+                            !fence.excludes(*ip)
+                        } else {
+                            fence.allows(*ip)
+                        }
+                    })
                     .map(|ip| ip.to_string()),
             );
         }

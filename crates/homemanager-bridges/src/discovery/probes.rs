@@ -10,9 +10,13 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 use tokio::time::timeout;
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::handshake::client::Response;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::{self, Message};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use super::{Found, Kind, Needs};
+use crate::zigbee_mqtt::is_plain_topic;
 
 /// What the app can connect, and the web servers most devices have.
 const FIRST: [u16; 7] = [80, 1883, 3000, 3493, 5580, 6053, 8080];
@@ -207,6 +211,7 @@ async fn zigbee_topic(tcp: &mut TcpStream) -> Option<String> {
         if let Some(base) = published_topics(&buf)
             .iter()
             .find_map(|t| t.strip_suffix("/bridge/state"))
+            .filter(|t| is_plain_topic(t))
         {
             return Some(base.to_string());
         }
@@ -337,6 +342,17 @@ pub fn readable(name: &str) -> String {
 
 // --- WebSocket services -----------------------------------------------------------------------------
 
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// Strangers do not get to send as much as a real connection may.
+async fn connect(url: &str) -> Result<(Socket, Response), tungstenite::Error> {
+    const MOST: Option<usize> = Some(2 * 1024 * 1024);
+    let limits = WebSocketConfig::default()
+        .max_message_size(MOST)
+        .max_frame_size(MOST);
+    tokio_tungstenite::connect_async_with_config(url, Some(limits), false).await
+}
+
 async fn websocket(host: &str, port: u16) -> Option<Found> {
     let kind = if port == 5580 {
         Kind::MatterServer
@@ -344,10 +360,7 @@ async fn websocket(host: &str, port: u16) -> Option<Found> {
         Kind::ZwaveJs
     };
     let url = format!("ws://{}{}", authority(host, port), kind.path());
-    let (mut ws, _) = timeout(TALK, tokio_tungstenite::connect_async(url))
-        .await
-        .ok()?
-        .ok()?;
+    let (mut ws, _) = timeout(TALK, connect(&url)).await.ok()?.ok()?;
     let msg = timeout(TALK, ws.next()).await.ok()??.ok()?;
     let hello: Value = serde_json::from_str(msg.to_text().ok()?).ok()?;
     let _ = ws.close(None).await;
@@ -368,7 +381,7 @@ async fn zigbee2mqtt(host: &str, port: u16) -> Found {
     f.bridge = String::new();
     let talk = async {
         let url = format!("ws://{}/api", authority(host, port));
-        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.ok()?;
+        let (mut ws, _) = connect(&url).await.ok()?;
         for _ in 0..20 {
             let Message::Text(t) = ws.next().await?.ok()? else {
                 continue;
@@ -382,7 +395,9 @@ async fn zigbee2mqtt(host: &str, port: u16) -> Found {
         None
     };
     if let Ok(Some(info)) = timeout(TALK, talk).await {
-        f.topic = text(&info, "/payload/config/mqtt/base_topic").map(String::from);
+        f.topic = text(&info, "/payload/config/mqtt/base_topic")
+            .filter(|t| is_plain_topic(t))
+            .map(String::from);
         f.via = text(&info, "/payload/config/mqtt/server").map(String::from);
     }
     f
