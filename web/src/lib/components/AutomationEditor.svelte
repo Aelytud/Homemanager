@@ -3,7 +3,7 @@
    * An automation as three questions: when does it start, does something else have to be true,
    * and what happens. Every line is a device from the home and words, no ids.
    */
-  import { Button, Combobox, Drawer, Input, Select, Switch, errorMessage, pushToast, reveal } from '@aelytud/kronos-ui';
+  import { Button, Combobox, Drawer, Input, Select, Switch, TimePicker, errorMessage, pushToast, reveal } from '@aelytud/kronos-ui';
   import { getAreas, getEntities, getScenes, saveAutomation } from '$lib/state/home.svelte.js';
   import { commandsFor, deviceChoices, hasStates, measures, obeys, statesOf } from '$lib/steps.js';
   import type { ActionDef, AutomationItem, ConditionDef, EntityItem, TriggerDef } from '$lib/types/homemanager.js';
@@ -126,7 +126,7 @@
             {:else if t.type === 'numeric_state'}
               {@render limit(t)}
             {:else if t.type === 'time'}
-              <Input label="Time" type="time" bind:value={t.at} />
+              <TimePicker label="Time" step={1} zone="" bind:value={t.at} />
             {:else}
               <Input label="Name of the event" mono bind:value={t.event_type} />
             {/if}
@@ -146,8 +146,8 @@
             {/snippet}
             {#if c.type === 'time_range'}
               <div class="ae-two">
-                <Input label="From" type="time" bind:value={c.after} />
-                <Input label="Until" type="time" bind:value={c.before} />
+                <TimePicker label="From" step={1} zone="" bind:value={c.after} />
+                <TimePicker label="Until" step={1} zone="" bind:value={c.before} />
               </div>
             {:else if c.type === 'state'}
               <div class="ae-two">
